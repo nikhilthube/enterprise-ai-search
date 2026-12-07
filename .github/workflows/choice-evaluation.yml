@@ -1,0 +1,30 @@
+name: Exploratory compact evidence selection
+on:
+  push:
+    paths:
+      - '.github/workflows/choice-evaluation.yml'
+      - 'answers.py'
+  workflow_dispatch:
+jobs:
+  choice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TOKENIZERS_PARALLELISM: 'false'
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests/test_evidence_choices.py tests/test_answers.py tests/test_answer_evaluation.py
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install 'transformers>=4.48,<6' 'accelerate>=1,<2' 'huggingface-hub>=0.27,<2'
+      - run: python -m evaluation.answer_quality --protocol choice --revision 7ae557604adf67be50417f59c2c2f167def9a775 --output evaluation-results/choice
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compact-evidence-evaluation
+          path: evaluation-results/choice/

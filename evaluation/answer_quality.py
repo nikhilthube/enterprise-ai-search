@@ -16,7 +16,7 @@ import secrets
 import statistics
 import tempfile
 import time
-from answers import SYSTEM, build_answer, configured_selector, ProviderUnavailable
+from answers import SYSTEM, CHOICE_SYSTEM, adapt_choice_selector, build_answer, configured_selector, ProviderUnavailable
 from search import Store
 
 DATA=Path(__file__).with_name("answer_cases.json")
@@ -102,7 +102,7 @@ def run(data,selector,limit=None):
             print(case["id"],result["status"],"correct" if row["correct"] else "failed",flush=True)
     return {"aggregate":summarize(rows),"cases":rows}
 
-def local_selector(name,revision):
+def local_selector(name,revision,protocol='quote'):
     import torch
     from huggingface_hub import snapshot_download
     from transformers import AutoTokenizer,AutoModelForCausalLM
@@ -110,16 +110,17 @@ def local_selector(name,revision):
     snapshot=snapshot_download(name,revision=revision,allow_patterns=["*.json","*.safetensors","*.txt","*.model","*.jinja"])
     tokenizer=AutoTokenizer.from_pretrained(snapshot,trust_remote_code=False)
     model=AutoModelForCausalLM.from_pretrained(snapshot,trust_remote_code=False,use_safetensors=True).to("cpu").eval()
+    max_tokens=160 if protocol=="choice" else 512
     def select(question,sources):
-        messages=[{"role":"system","content":SYSTEM},{"role":"user","content":json.dumps({"question":question,"sources":sources},ensure_ascii=False)}]
+        messages=[{"role":"system","content":CHOICE_SYSTEM if protocol=="choice" else SYSTEM},{"role":"user","content":json.dumps({"question":question,"evidence" if protocol=="choice" else "sources":sources},ensure_ascii=False)}]
         prompt=tokenizer.apply_chat_template(messages,tokenize=False,add_generation_prompt=True)
         batch=tokenizer(prompt,return_tensors="pt",add_special_tokens=False)
         with torch.inference_mode():
-            output=model.generate(**batch,do_sample=False,max_new_tokens=512,pad_token_id=tokenizer.eos_token_id)
+            output=model.generate(**batch,do_sample=False,max_new_tokens=max_tokens,pad_token_id=tokenizer.eos_token_id)
         text=tokenizer.decode(output[0,batch["input_ids"].shape[1]:],skip_special_tokens=True)
         try: return json.loads(text)
         except ValueError: return None
-    return select,{"type":"local_transformers","model":name,"revision":Path(snapshot).name,"device":"cpu","max_new_tokens":512,
+    return (adapt_choice_selector(select) if protocol=="choice" else select),{"type":"local_transformers","model":name,"revision":Path(snapshot).name,"device":"cpu","max_new_tokens":max_tokens,"protocol":protocol,
         "versions":{p:importlib.metadata.version(p) for p in ("torch","transformers","huggingface-hub")}}
 
 def render(report):
@@ -133,18 +134,21 @@ def main():
     p.add_argument("--provider",choices=["local","configured"],default="local")
     p.add_argument("--model",default="Qwen/Qwen2.5-0.5B-Instruct")
     p.add_argument("--revision",default="main")
+    p.add_argument("--protocol",choices=["quote","choice"],default="quote")
     p.add_argument("--limit",type=int)
     p.add_argument("--output",type=Path,default=Path("evaluation-results/answers"))
     a=p.parse_args()
     if a.limit is not None and a.limit<1: p.error("Positive limit required")
     data,digest=load_cases()
     if a.provider=="local":
-        selector,info=local_selector(a.model,a.revision)
+        selector,info=local_selector(a.model,a.revision,a.protocol)
     else:
+        import os
+        os.environ["SEARCH_LLM_PROTOCOL"]=a.protocol
         selector=configured_selector()
         if selector is None: p.error("Configure a provider explicitly; only fictional data is sent")
         import os
-        info={"type":"configured_http","model":os.getenv("SEARCH_LLM_MODEL"),"revision":"provider-reported name only"}
+        info={"type":"configured_http","model":os.getenv("SEARCH_LLM_MODEL"),"revision":"provider-reported name only","protocol":a.protocol}
     report=run(data,selector,a.limit)
     report.update(schema=1,scope="Author-labelled synthetic policy scenarios; local BM25 and actual extractive answer validation. Not independently judged or production performance.",
         dataset_sha256=digest,provider=info,hardware={"platform":platform.platform(),"python":platform.python_version()})

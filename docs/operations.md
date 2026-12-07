@@ -29,3 +29,5 @@ Local tokens are hashed at rest and new CLI tokens expire by default. Rotate old
 - Configure backups, restore drills, monitored worker supervision, storage retention and audit export.
 - Run dependency scanning, parser sandboxing, a security assessment and workload-specific capacity tests with approved data.
 - Establish quality and latency SLOs on independent enterprise data. Do not claim the original acceptance thresholds were met.
+
+The optional compact evidence-selection protocol is an experimental alternative to the original quote-selection interface. Use only after evaluating relevance and abstention with an approved model. The original weak model results remain documented; no answer quality improvement has been verified yet.
