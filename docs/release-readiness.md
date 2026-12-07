@@ -5,18 +5,18 @@ This checklist separates implemented behavior, verified evidence, and open risks
 | Area | Evidence | Remaining |
 |---|---|---|
 | Local retrieval and synchronization | Unit and regression tests, benchmark | Larger corpus and background incremental ingestion |
-| Distributed search | Real-service CI with fixture vectors | Model-backed end-to-end tests, outbox, automated generation retention, concurrent load; explicit cleanup implemented, new tests pending |
+| Distributed search | Real-service CI with fixture vectors, incremental refresh and cleanup passed | Real-model smoke pending, outbox, automated generation retention, concurrent load |
 | Document access | ACL, citation, token revocation, stale-index checks | SSO, token expiry, tenant isolation, audited revocation, race analysis |
 | Parsing | Format-specific test files | OCR accuracy, sandboxing, complex structure and malformed-file tests |
 | AI answers | Exact-quote, invalid citation, abstention and revocation fixtures | Live provider accuracy, entailment, injection/irrelevance and conflict evaluation |
 | Browser | TypeScript compilation, Playwright against actual FastAPI, real screenshot capture | Accessibility audit, dependency lockfile, broader browser coverage |
-| Offline retrieval | Independent SciFact BM25, 300 queries | Full model ablation and failure analysis |
+| Offline retrieval | Full four-way SciFact ablation, 300 queries | Independent enterprise-specific passage benchmark and development-set optimization |
 | HTTP performance | 200 synthetic documents, 160 requests, 8 workers | Distributed and LLM load, production SLOs |
 | Deployment | Local Docker Compose build/startup/search smoke passed | TLS, secret management, backups and monitoring |
 
 ## Acceptance criteria
 
-- BM25 Recall@10 77.28% and nDCG@10 0.6498: below original targets of 85% and 0.75.
+- Best measured Recall@10 84.84% and nDCG@10 0.7247: below original targets of 85% and 0.75. Dense has a stronger quality/latency trade-off; CPU reranking P95 exceeds 10 seconds.
 - P95 below one second: achieved for the documented local HTTP workload only.
 - Zero unauthorized passages: observed in the documented workload and tested cases; not a security guarantee.
 - Citation correctness, faithfulness and abstention accuracy thresholds: not yet measured on an independent answer dataset.

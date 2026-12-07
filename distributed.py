@@ -10,6 +10,7 @@ import os
 import re
 import uuid
 from search import Store, digest, fuse, tokens
+from model_config import embedding_spec
 
 LOCK = 832416072
 CLEANUP_LOCK = 832416073
@@ -35,7 +36,7 @@ class PostgresStore(Store):
     def __init__(self, dsn, indexes=None, model_id=None):
         self.dsn=dsn
         self.indexes=indexes
-        self.model_id=model_id or os.getenv("EMBED_MODEL","BAAI/bge-small-en-v1.5")
+        self.model_id=model_id or embedding_spec().identity
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             for sql in (

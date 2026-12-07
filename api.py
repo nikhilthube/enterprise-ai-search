@@ -10,6 +10,7 @@ from search import Store, evidence_answer
 from distributed import make_store, IndexUnavailable
 from answers import configured_selector, build_answer, abstain, ProviderUnavailable
 from pydantic import BaseModel, Field
+from model_config import embedding_spec, reranker_spec
 
 app=FastAPI(title='Enterprise AI Search',version='0.3.0')
 web_dir=Path(__file__).parent/'web'
@@ -43,11 +44,13 @@ async def index_unavailable(request, exc):
 @lru_cache
 def model():
     from sentence_transformers import SentenceTransformer
-    return SentenceTransformer(os.getenv('EMBED_MODEL','BAAI/bge-small-en-v1.5'),trust_remote_code=False)
+    spec=embedding_spec()
+    return SentenceTransformer(spec.name,revision=spec.revision,trust_remote_code=False)
 @lru_cache
 def cross_encoder():
     from sentence_transformers import CrossEncoder
-    return CrossEncoder(os.getenv('RERANK_MODEL','BAAI/bge-reranker-base'),trust_remote_code=False)
+    spec=reranker_spec()
+    return CrossEncoder(spec.name,revision=spec.revision,trust_remote_code=False,max_length=512)
 def auth(cred: HTTPAuthorizationCredentials|None=Depends(bearer)):
     if cred is None: raise HTTPException(401,'Bearer token required')
     return cred.credentials

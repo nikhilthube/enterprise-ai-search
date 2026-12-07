@@ -62,22 +62,22 @@ flowchart TD
     C --> U
 ```
 
-PostgreSQL is the authority for current document content and ACLs. Both indexes receive filters containing only authorized passage IDs. The server intersects returned IDs with authoritative results before reranking and checks authorization again before returning content. Full index generations are built and verified before publication. A changed document invalidates the current generation until an explicit rebuild. SQLite provides a separate baseline.
+PostgreSQL is the authority for current document content and ACLs. Both indexes receive filters containing only authorized passage IDs. The server intersects returned IDs with authoritative results before reranking and checks authorization again before returning content. Full index generations are built and verified before publication. A changed document invalidates the current generation until an explicit incremental refresh or rebuild. SQLite provides a separate baseline.
 
 ## Verified results
 
 These numbers come from actual GitHub Actions logs, not estimates.
 
-| Independent SciFact benchmark | BM25 |
-|---|---:|
-| Documents / test queries | 5,183 / 300 |
-| Recall@10 | 77.28% |
-| nDCG@10 | 0.6498 |
-| MRR@10 | 0.6145 |
-| Queries with no relevant result in top 10 | 62 |
-| Offline P95 | 4.80 ms |
+Independent SciFact test split: **5,183 documents / 300 queries**, all four methods measured in the same CPU run.
 
-The original targets of 85% Recall@10 and 0.75 nDCG@10 were not met by BM25. Dense, hybrid and reranked scores are pending the full-model run; the offline benchmark is document-level, not deployed passage search.
+| Retrieval method | Recall@10 | nDCG@10 | MRR@10 | Offline P95 | Zero-recall queries |
+|---|---:|---:|---:|---:|---:|
+| BM25 | 77.28% | 0.6498 | 0.6145 | 5.25 ms | 62 |
+| Dense | 84.52% | 0.7200 | 0.6845 | 20.60 ms | 43 |
+| Hybrid RRF | 81.93% | 0.6981 | 0.6675 | 25.13 ms | 49 |
+| Hybrid + reranking | 84.84% | 0.7247 | 0.6926 | 10,446 ms | 41 |
+
+Best recall improved by 9.78% relative to BM25; neither 85% Recall@10 nor 0.75 nDCG@10 was reached. Dense is the better latency/quality trade-off in this run. Reranking remains optional. See [complete analysis](docs/full-evaluation.md). These are offline document-level timings, not deployed passage search.
 
 | Local HTTP benchmark | Result |
 |---|---:|
@@ -89,7 +89,7 @@ The original targets of 85% Recall@10 and 0.75 nDCG@10 were not met by BM25. Den
 
 The HTTP workload used SQLite keyword retrieval, not distributed search or LLM generation.
 
-**CI:** 49 backend tests passed (2 service tests skipped in that job), 2/2 real-service integration tests passed separately with deterministic embeddings, and 3/3 Playwright browser tests passed.
+**Verified CI at commit 3818747:** 54 backend tests passed (6 service tests skipped in that job), 6/6 real-service integration tests passed separately with deterministic embeddings, 4/4 Playwright tests passed, Docker smoke and HTTP validation passed. Real-model distributed smoke has been added separately; its result is pending.
 
 Sources: [baseline report](docs/baseline-results.md) · [validation report](docs/validation-results.md) · [full retrieval evaluation](https://github.com/nikhilthube/enterprise-ai-search/actions/runs/47876050771) · [all CI runs](https://github.com/nikhilthube/enterprise-ai-search/actions).
 
@@ -118,12 +118,12 @@ python cli.py rebuild
 uvicorn api:app --no-access-log
 ```
 
-In PowerShell, use `$env:SEARCH_POSTGRES_DSN = 'postgresql://search:local-search-only@localhost:5432/search'`. After the first full rebuild, run sync and then `python cli.py refresh` for changed documents. Refresh reconciles actual IDs in both services and embeds only IDs absent from either index; search stays unavailable while the retired generation is reconciled. If no compatible generation exists, run rebuild. A failed refresh can be retried; use rebuild for changed model configuration or missing/corrupt index services. New integration tests are pending. The services bind to loopback, use development credentials and do not enable TLS/service authentication. Never expose them publicly. The corpus is capped at 10,000 passages. A new explicit cleanup command supports exact obsolete generation names; it defaults to dry run, rejects the active generation, and coordinates with in-flight searches and rebuild publication. Use only on dedicated derived index services with all clients sharing the same PostgreSQL authority and cleanup lock. Inspect obsolete names before running:
+In PowerShell, use `$env:SEARCH_POSTGRES_DSN = 'postgresql://search:local-search-only@localhost:5432/search'`. After the first full rebuild, run sync and then `python cli.py refresh` for changed documents. Refresh reconciles actual IDs in both services and embeds only IDs absent from either index; search stays unavailable while the retired generation is reconciled. If no compatible generation exists, run rebuild. A failed refresh can be retried; use rebuild for changed model configuration or missing/corrupt index services. Incremental reconciliation and retry tests passed in [CI](https://github.com/nikhilthube/enterprise-ai-search/actions/runs/47883542960). The services bind to loopback, use development credentials and do not enable TLS/service authentication. Never expose them publicly. The corpus is capped at 10,000 passages. A new explicit cleanup command supports exact obsolete generation names; it defaults to dry run, rejects the active generation, and coordinates with in-flight searches and rebuild publication. Use only on dedicated derived index services with all clients sharing the same PostgreSQL authority and cleanup lock. Inspect obsolete names before running:
 
     python cli.py prune knowledge-<exact-32-hex-generation>
     python cli.py prune knowledge-<exact-32-hex-generation> --apply
 
-Replace the placeholder with an actual obsolete generation name. Cleanup is operator-initiated, not scheduled; failed builds may leave orphan names. Retry the same exact names after a partial failure. New cleanup tests are pending CI.
+Replace the placeholder with an actual obsolete generation name. Cleanup is operator-initiated, not scheduled; failed builds may leave orphan names. Retry the same exact names after a partial failure. Cleanup retry and safety tests passed in the same CI run.
 
 ## Optional AI answers
 
@@ -147,3 +147,7 @@ See [architecture and threat model](docs/design.md) and [release readiness](docs
 - `frontend/` — React/TypeScript UI and browser tests.
 - `evaluation/`, `scripts/` — benchmark and test utilities.
 - `tests/`, `docs/`, `.github/workflows/` — validation and reproducibility.
+
+## Model compatibility
+
+Runtime defaults now pin the exact embedding and reranker revisions measured in the full evaluation. A custom `EMBED_MODEL` or `RERANK_MODEL` requires the matching `EMBED_REVISION` or `RERANK_REVISION` (40-character lowercase Git commit). Rebuild existing distributed indexes once after upgrading because old model-name-only identities are no longer sufficient; rebuild again whenever the embedding revision changes. Restart the API after configuration changes. This pins model weights, not all dependencies or hardware. The real-model distributed smoke workflow is separate from the offline study and awaits verification.
