@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Enterprise AI Search</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fb;color:#182336;font:16px system-ui,sans-serif}main{max-width:920px;margin:48px auto;padding:24px}h1{font-size:36px;margin-bottom:8px}p{line-height:1.6}form,article{background:white;border:1px solid #dde4ee;border-radius:14px;padding:20px;margin:16px 0}label{display:block;font-size:14px;margin-bottom:6px}input,select,button{font:inherit;padding:12px;border:1px solid #bcc9db;border-radius:8px}input:not([type=checkbox]){width:100%;margin-bottom:12px}button{background:#2059bf;color:white;cursor:pointer}button:disabled{opacity:.6}small{color:#53647a}article h2{font-size:18px}#status{min-height:24px}.controls{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+</style>
+<main><small>KNOWLEDGE WORKSPACE</small><h1>Find what your company knows.</h1><p>Permission-aware search with traceable source passages. Evidence only; generated answers are not enabled.</p>
+<form id="form"><label for="token">Access token</label><input id="token" type="password" autocomplete="off" required minlength="24"><label for="query">Search company documents</label><input id="query" placeholder="When are travel expenses due?" required maxlength="500"><div class="controls"><select id="mode" aria-label="Retrieval method"><option value="bm25">Keyword · BM25</option><option value="dense">Semantic</option><option value="hybrid">Hybrid · RRF</option></select><label><input type="checkbox" id="rerank"> Cross-encoder rerank</label><button id="submit">Search</button></div></form><p id="status" role="status"></p><section id="results" aria-label="Search results"></section></main>
+<script>
+const el=id=>document.getElementById(id);
+let generation=0;
+el('form').addEventListener('submit',async e=>{
+ e.preventDefault();const current=++generation;el('results').replaceChildren();el('status').textContent='Searching…';el('submit').disabled=true;
+ const headers={Authorization:'Bearer '+el('token').value};
+ try{
+ const params=new URLSearchParams({q:el('query').value,mode:el('mode').value,rerank:String(el('rerank').checked)});
+ const res=await fetch('/search?'+params,{headers,cache:'no-store'});if(!res.ok)throw Error('Search failed ('+res.status+')');const data=await res.json();
+ if(current!==generation)return;
+ el('status').textContent=data.results.length+' matching passages';
+ for(const r of data.results){const card=document.createElement('article');const title=document.createElement('h2');title.textContent=r.title;const loc=document.createElement('small');loc.textContent=r.heading+' · lines '+r.start_line+'–'+r.end_line+' · version '+r.version.slice(0,8);const body=document.createElement('p');body.textContent=r.body;const button=document.createElement('button');button.textContent='Recheck citation';button.type='button';button.onclick=async()=>{try{const response=await fetch('/passages/'+encodeURIComponent(r.id),{headers:{Authorization:'Bearer '+el('token').value},cache:'no-store'});if(!response.ok){card.remove();el('status').textContent='Source no longer accessible.';return}const source=await response.json();body.textContent=source.body;button.textContent='Citation verified against current source'}catch{button.textContent='Verification unavailable'}};card.append(title,loc,body,button);el('results').append(card);}
+ }catch(err){if(current===generation)el('status').textContent=err.message;}finally{if(current===generation)el('submit').disabled=false;}
+});
+el('token').addEventListener('input',()=>{generation++;el('results').replaceChildren();el('submit').disabled=false;el('status').textContent='Identity changed; search again.';});
+</script></html>

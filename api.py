@@ -1,0 +1,47 @@
+import os
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+from fastapi import FastAPI, Depends, HTTPException, Query
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.responses import FileResponse
+from search import Store, evidence_answer
+
+app=FastAPI(title='Enterprise AI Search',version='0.2.0')
+bearer=HTTPBearer(auto_error=False)
+@lru_cache
+def store(): return Store(os.getenv('SEARCH_DB','search.db'))
+@lru_cache
+def model():
+    from sentence_transformers import SentenceTransformer
+    return SentenceTransformer(os.getenv('EMBED_MODEL','BAAI/bge-small-en-v1.5'),trust_remote_code=False)
+@lru_cache
+def cross_encoder():
+    from sentence_transformers import CrossEncoder
+    return CrossEncoder(os.getenv('RERANK_MODEL','BAAI/bge-reranker-base'),trust_remote_code=False)
+def auth(cred: HTTPAuthorizationCredentials|None=Depends(bearer)):
+    if cred is None: raise HTTPException(401,'Bearer token required')
+    return cred.credentials
+@app.get('/',include_in_schema=False)
+def home(): return FileResponse(Path(__file__).parent/'web'/'index.html')
+@app.get('/health')
+def health(): return {'status':'ok'}
+@app.get('/search')
+def search(q: str=Query(min_length=1,max_length=500),limit:int=Query(10,ge=1,le=50),mode:Literal['bm25','dense','hybrid']='bm25',rerank:bool=False,token:str=Depends(auth)):
+    try:
+        with store().connect() as db: store().authorized(db,token)
+        embed=(lambda texts:model().encode(texts,normalize_embeddings=True)) if mode!='bm25' else None
+        rank=(lambda pairs:cross_encoder().predict(pairs)) if rerank else None
+        return {'results':store().search(token,q,limit,mode,embed,rank)}
+    except PermissionError: raise HTTPException(401,'Invalid token')
+    except (ImportError,OSError): raise HTTPException(503,'Model unavailable')
+@app.get('/evidence')
+def evidence(q: str=Query(min_length=1,max_length=500),token:str=Depends(auth)):
+    try: return evidence_answer(q,store().search(token,q,5))
+    except PermissionError: raise HTTPException(401,'Invalid token')
+@app.get('/passages/{passage_id}')
+def citation(passage_id:str,token:str=Depends(auth)):
+    try: result=store().citation(token,passage_id)
+    except PermissionError: raise HTTPException(401,'Invalid token')
+    if result is None: raise HTTPException(404,'Passage not found')
+    return result

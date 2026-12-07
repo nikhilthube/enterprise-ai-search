@@ -1,0 +1,6 @@
+[
+ {"id":"travel","title":"Travel policy","path":"travel.md","groups":["employee"]},
+ {"id":"security","title":"Security handbook","path":"security.md","groups":["employee"]},
+ {"id":"finance","title":"Finance operations","path":"finance.md","groups":["finance"]},
+ {"id":"it","title":"IT support","path":"it.md","groups":["employee"]}
+]
