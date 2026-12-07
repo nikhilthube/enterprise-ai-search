@@ -41,6 +41,9 @@ def external_groups(token):
             os.getenv("SEARCH_OIDC_PUBLIC_KEY_FILE",""),os.getenv("SEARCH_OIDC_GROUP_MAP",""))
         if len(token)>16384:
             raise ValueError("Token too long")
+        header=jwt.get_unverified_header(token)
+        if str(header.get("typ","")).lower() not in ("at+jwt","application/at+jwt"):
+            raise ValueError("RFC 9068 access token type required")
         claims=jwt.decode(token,key,algorithms=["RS256"],issuer=issuer,audience=audience,
             options={"require":["exp","iat","sub","iss","aud"]})
         if not isinstance(claims["sub"],str) or not claims["sub"].strip():

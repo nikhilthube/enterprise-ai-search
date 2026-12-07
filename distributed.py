@@ -49,6 +49,8 @@ class PostgresStore(Store):
                 "CREATE TABLE IF NOT EXISTS token_expiry(token_hash TEXT PRIMARY KEY REFERENCES users(token_hash) ON DELETE CASCADE, expires_at DOUBLE PRECISION NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS admin_audit(id TEXT PRIMARY KEY, event TEXT NOT NULL, event_at DOUBLE PRECISION NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS indexing_job(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision BIGINT NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_attempt DOUBLE PRECISION NOT NULL DEFAULT 0, updated_at DOUBLE PRECISION NOT NULL DEFAULT 0, error_code TEXT)",
+                "ALTER TABLE indexing_job ADD COLUMN IF NOT EXISTS last_scan_status TEXT",
+                "ALTER TABLE indexing_job ADD COLUMN IF NOT EXISTS last_scan_at DOUBLE PRECISION",
                 "INSERT INTO indexing_job(singleton) VALUES(1) ON CONFLICT DO NOTHING",
                 "CREATE TABLE IF NOT EXISTS index_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT, model_id TEXT)",
                 "ALTER TABLE index_state ADD COLUMN IF NOT EXISTS retired_generation TEXT",

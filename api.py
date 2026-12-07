@@ -30,26 +30,38 @@ def model_capacity(required):
         raise HTTPException(503,'Model capacity busy; retry later',headers={'Retry-After':'2'})
     try: yield
     finally: model_slots.release()
-@app.middleware("http")
-async def protect_responses(request, call_next):
-    if request.method=='POST' and request.url.path in ('/search','/answer'):
-        # Bound incoming bodies before JSON parsing, including streamed requests.
+class RequestBodyLimit:
+    """Pure ASGI middleware: consume at most 16 KiB and replay once."""
+    def __init__(self,app): self.app=app
+    async def __call__(self,scope,receive,send):
+        if scope["type"]!="http" or scope["method"]!="POST" or scope["path"] not in ("/search","/answer"):
+            await self.app(scope,receive,send)
+            return
         chunks=[]; total=0
-        async for chunk in request.stream():
+        while True:
+            message=await receive()
+            if message["type"]=="http.disconnect": return
+            chunk=message.get("body",b"")
             total+=len(chunk)
             if total>16384:
-                return JSONResponse(status_code=413,content={'detail':'Request body too large'},headers={'Cache-Control':'no-store'})
+                response=JSONResponse(status_code=413,content={"detail":"Request body too large"},headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
+                await response(scope,receive,send)
+                return
             chunks.append(chunk)
-        body=b''.join(chunks)
+            if not message.get("more_body",False):break
+        body=b"".join(chunks)
         sent=False
-        async def receive():
+        async def replay():
             nonlocal sent
             if not sent:
                 sent=True
-                return {'type':'http.request','body':body,'more_body':False}
-            return await request.receive()
-        from starlette.requests import Request
-        request=Request(request.scope,receive)
+                return {"type":"http.request","body":body,"more_body":False}
+            return await receive()
+        await self.app(scope,replay,send)
+app.add_middleware(RequestBodyLimit)
+
+@app.middleware("http")
+async def protect_responses(request, call_next):
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"

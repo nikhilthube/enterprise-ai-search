@@ -37,7 +37,11 @@ def step(store,embed,now=None,folder=None):
             try:
                 store.sync(folder)
             except (OSError,ValueError,KeyError,TypeError):
+                with store.connect() as db:
+                    db.execute("UPDATE indexing_job SET last_scan_status='failed',last_scan_at=? WHERE singleton=1",(now,))
                 return {"status":"source_scan_failed"}
+            with store.connect() as db:
+                db.execute("UPDATE indexing_job SET last_scan_status='ok',last_scan_at=? WHERE singleton=1",(now,))
         with store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             job=db.execute("SELECT * FROM indexing_job WHERE singleton=1").fetchone()

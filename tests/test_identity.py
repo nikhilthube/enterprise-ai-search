@@ -25,7 +25,7 @@ def identity(tmp_path,monkeypatch):
         now=int(time.time())
         claims={"sub":"synthetic-user","iss":settings["SEARCH_OIDC_ISSUER"],"aud":"knowledge-search","iat":now,"exp":now+300,"groups":["directory-employees"]}
         claims.update(overrides or {})
-        return jwt.encode(claims,signer,algorithm="RS256")
+        return jwt.encode(claims,signer,algorithm="RS256",headers={"typ":"at+jwt"})
     monkeypatch.setattr(api,"store",lambda:store)
     return store,issue,TestClient(api.app)
 
