@@ -65,3 +65,35 @@ def test_untrusted_index_id_never_reaches_reranker(db,monkeypatch):
         assert len(pairs)==1 and "forecast" not in pairs[0][1]
         return [1.0]
     assert store.search(EMP,"travel",rerank=rerank)==[public]
+
+def test_prune_protects_active_and_is_idempotent(db):
+    store,_=db
+    old=store.rebuild(fixture_embed); active=store.rebuild(fixture_embed)
+    with pytest.raises(ValueError,match="active"):
+        store.prune([old,active],apply=True)
+    with pytest.raises(ValueError):
+        store.prune(["knowledge-*"],apply=True)
+    assert store.prune([old])["dry_run"] is True
+    assert store.indexes.elastic.get("/"+old).status_code==200
+    assert store.indexes.qdrant.get("/collections/"+old).status_code==200
+    report=store.prune([old],apply=True)
+    assert report["active_generation"]==active
+    assert report["generations"][0]["elasticsearch"]=="deleted"
+    assert report["generations"][0]["qdrant"]=="deleted"
+    assert store.prune([old],apply=True)["generations"][0]["elasticsearch"]=="missing"
+    assert store.indexes.elastic.get("/"+active).status_code==200
+    assert store.indexes.qdrant.get("/collections/"+active).status_code==200
+    assert store.search(EMP,"travel")
+
+def test_search_holds_cleanup_lease(db,monkeypatch):
+    from distributed import CLEANUP_LOCK
+    store,_=db; store.rebuild(fixture_embed)
+    original=store.indexes.keyword
+    def keyword(*args):
+        with store.connect() as probe:
+            assert probe.execute("SELECT pg_try_advisory_xact_lock(?) AS acquired",(CLEANUP_LOCK,)).fetchone()["acquired"] is False
+        return original(*args)
+    monkeypatch.setattr(store.indexes,"keyword",keyword)
+    assert store.search(EMP,"travel")
+    with store.connect() as probe:
+        assert probe.execute("SELECT pg_try_advisory_xact_lock(?) AS acquired",(CLEANUP_LOCK,)).fetchone()["acquired"] is True

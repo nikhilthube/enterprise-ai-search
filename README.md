@@ -104,7 +104,7 @@ pip install -r requirements-dense.txt
 python -m evaluation.scifact --full
 ```
 
-The independent [BEIR SciFact](https://github.com/beir-cellar/beir/wiki/Datasets-available) runner checks the archive MD5 and records SHA-256. It compares BM25, dense, RRF and reranked retrieval on the same judged queries. Results include hardware, model revisions, per-query metrics, latency percentiles and zero-recall cases. Open `evaluation-results/index.html` for the dashboard and `report.json` for the data. The load test writes `evaluation-results/load.json`. Use the same query set for comparisons; avoid tuning on test labels. The GitHub evaluation workflow supports manual full-model dispatch. The browser CI job uploads real screenshots from synthetic-data tests.
+The independent [BEIR SciFact](https://github.com/beir-cellar/beir/wiki/Datasets-available) runner checks the archive MD5 and records SHA-256. It compares BM25, dense, RRF and reranked retrieval on the same judged queries. Results include hardware, model revisions, per-query metrics, latency percentiles and zero-recall cases. Open `evaluation-results/index.html` for the dashboard and `report.json` for the data. The load test writes `evaluation-results/load.json`. Use the same query set for comparisons; avoid tuning on test labels. The GitHub evaluation workflow supports manual full-model dispatch. The browser CI job uploads real screenshots from synthetic-data tests. [Download verified screenshots](https://github.com/nikhilthube/enterprise-ai-search/actions/runs/47877127669/artifacts/16086710300) (light, dark, mobile and source preview). The Docker build/startup/search smoke test passed in [the same CI run](https://github.com/nikhilthube/enterprise-ai-search/actions/runs/47877127669).
 
 ## Distributed search (experimental)
 
@@ -118,7 +118,12 @@ python cli.py rebuild
 uvicorn api:app --no-access-log
 ```
 
-In PowerShell, use `$env:SEARCH_POSTGRES_DSN = 'postgresql://search:local-search-only@localhost:5432/search'`. Run sync and rebuild after changes. The services bind to loopback, use development credentials and do not enable TLS/service authentication. Never expose them publicly. Old and failed index generations require manual operational cleanup; the corpus is capped at 10,000 passages.
+In PowerShell, use `$env:SEARCH_POSTGRES_DSN = 'postgresql://search:local-search-only@localhost:5432/search'`. Run sync and rebuild after changes. The services bind to loopback, use development credentials and do not enable TLS/service authentication. Never expose them publicly. The corpus is capped at 10,000 passages. A new explicit cleanup command supports exact obsolete generation names; it defaults to dry run, rejects the active generation, and coordinates with in-flight searches and rebuild publication. Use only on dedicated derived index services with all clients sharing the same PostgreSQL authority and cleanup lock. Inspect obsolete names before running:
+
+    python cli.py prune knowledge-<exact-32-hex-generation>
+    python cli.py prune knowledge-<exact-32-hex-generation> --apply
+
+Replace the placeholder with an actual obsolete generation name. Cleanup is operator-initiated, not scheduled; failed builds may leave orphan names. Retry the same exact names after a partial failure. New cleanup tests are pending CI.
 
 ## Optional AI answers
 
@@ -132,7 +137,7 @@ The trusted local manifest maps documents to explicit permission groups. PDF loc
 
 Use POST /search and POST /answer rather than the deprecated query-string endpoints. The React app keeps tokens in memory. Source text is rendered as text, not executable HTML. Responses are marked no-store, and the home page has CSP and frame-denial headers. These protections are not a security audit.
 
-See [architecture and threat model](docs/design.md) and [release readiness](docs/release-readiness.md). Remaining work includes SSO/token lifecycle, tenant isolation, audit logging, distributed load testing, incremental indexing/outbox and index cleanup, live answer evaluation, independent enterprise-specific test data, OCR quality and dependency lockfiles. Do not use sensitive company data in this prototype.
+See [architecture and threat model](docs/design.md) and [release readiness](docs/release-readiness.md). Remaining work includes SSO/token lifecycle, tenant isolation, audit logging, distributed load testing, incremental indexing/outbox and automated index retention, live answer evaluation, independent enterprise-specific test data, OCR quality and dependency lockfiles. Do not use sensitive company data in this prototype.
 
 ## Project layout
 

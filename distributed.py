@@ -7,10 +7,13 @@ from contextlib import contextmanager
 import json
 import math
 import os
+import re
 import uuid
 from search import Store, digest, fuse, tokens
 
 LOCK = 832416072
+CLEANUP_LOCK = 832416073
+GENERATION_NAME = re.compile(r'knowledge-[0-9a-f]{32}\Z')
 MAX_PASSAGES = 10000
 class IndexUnavailable(RuntimeError):
     pass
@@ -73,7 +76,40 @@ class PostgresStore(Store):
             self.indexes.build(generation,rows,embed)
             db.execute("UPDATE index_state SET generation=?, model_id=? WHERE singleton=1",(generation,self.model_id))
         return generation
+    def prune(self,names,apply=False):
+        """Explicitly remove obsolete generation names, never the current one.
+
+        Use only with a dedicated set of derived index services. All clients
+        sharing these indexes must use this database and the cleanup lease.
+        """
+        names=list(dict.fromkeys(names))
+        if not names or len(names)>100 or any(not isinstance(n,str) or not GENERATION_NAME.fullmatch(n) for n in names):
+            raise ValueError("Supply 1–100 exact knowledge generation names")
+        if self.indexes is None:
+            raise IndexUnavailable("Index services not configured")
+        with self.connect() as db:
+            # Take cleanup lease before publication lock to avoid deleting indexes
+            # used by an in-flight search, or a generation being built.
+            db.execute("SELECT pg_advisory_xact_lock(?)",(CLEANUP_LOCK,))
+            db.execute("BEGIN IMMEDIATE")
+            active=db.execute("SELECT generation FROM index_state WHERE singleton=1").fetchone()["generation"]
+            if active in names:
+                raise ValueError("Cannot prune the active generation")
+            results=[]
+            for name in names:
+                if not apply:
+                    results.append({"generation":name,"status":"eligible_not_deleted"})
+                else:
+                    results.append({"generation":name,"status":"deleted_or_missing",**self.indexes.delete_generation(name)})
+            return {"active_generation":active,"dry_run":not apply,"generations":results}
     def search(self,token,query,limit=10,mode="bm25",embed=None,rerank=None):
+        # Keep a separate transaction-scoped shared lease for the whole search.
+        # Sync/rebuild may still change the generation; final authority checks
+        # reject those responses. Only cleanup waits for in-flight searches.
+        with self.connect() as lease:
+            lease.execute("SELECT pg_advisory_xact_lock_shared(?)",(CLEANUP_LOCK,))
+            return self._search(token,query,limit,mode,embed,rerank)
+    def _search(self,token,query,limit=10,mode="bm25",embed=None,rerank=None):
         with self.connect() as db:
             db.execute("BEGIN")
             rows=self.authorized(db,token)
@@ -132,6 +168,31 @@ class SearchIndexes:
             return res.json()
         except (httpx.HTTPError,ValueError) as exc:
             raise IndexUnavailable("Derived search service request failed") from exc
+    def delete_generation(self,name):
+        import httpx
+        if not GENERATION_NAME.fullmatch(name):
+            raise ValueError("Unsafe generation name")
+        result={}
+        for label,client,path in (
+            ("elasticsearch",self.elastic,"/"+name),
+            ("qdrant",self.qdrant,"/collections/"+name)):
+            try:
+                response=client.delete(path)
+                if response.status_code==404:
+                    result[label]="missing"
+                    continue
+                response.raise_for_status()
+                data=response.json()
+                if label=="elasticsearch" and data.get("acknowledged") is not True:
+                    raise ValueError("Elasticsearch deletion not acknowledged")
+                if label=="qdrant" and (data.get("status")!="ok" or data.get("result") is not True):
+                    raise ValueError("Qdrant deletion not acknowledged")
+                result[label]="deleted"
+            except (httpx.HTTPError,ValueError) as exc:
+                # One deletion can succeed before the other fails. Retry is
+                # idempotent, and active generations are never eligible.
+                raise IndexUnavailable("Generation cleanup incomplete; retry exact names") from exc
+        return result
     def build(self,name,rows,embed):
         self.request(self.elastic,"PUT","/"+name,json={"settings":{"number_of_shards":1,"number_of_replicas":0},"mappings":{"properties":{"text":{"type":"text"},"passage_id":{"type":"keyword"}}}})
         dimension=len(vector_list(embed(["dimension probe"])[0]))

@@ -5,14 +5,14 @@ This checklist separates implemented behavior, verified evidence, and open risks
 | Area | Evidence | Remaining |
 |---|---|---|
 | Local retrieval and synchronization | Unit and regression tests, benchmark | Larger corpus and background incremental ingestion |
-| Distributed search | Real-service CI with fixture vectors | Model-backed end-to-end tests, outbox, generation retention, concurrent load |
+| Distributed search | Real-service CI with fixture vectors | Model-backed end-to-end tests, outbox, automated generation retention, concurrent load; explicit cleanup implemented, new tests pending |
 | Document access | ACL, citation, token revocation, stale-index checks | SSO, token expiry, tenant isolation, audited revocation, race analysis |
 | Parsing | Format-specific test files | OCR accuracy, sandboxing, complex structure and malformed-file tests |
 | AI answers | Exact-quote, invalid citation, abstention and revocation fixtures | Live provider accuracy, entailment, injection/irrelevance and conflict evaluation |
-| Browser | TypeScript compilation and Playwright against actual FastAPI | Accessibility audit, dependency lockfile, broader browser coverage |
+| Browser | TypeScript compilation, Playwright against actual FastAPI, real screenshot capture | Accessibility audit, dependency lockfile, broader browser coverage |
 | Offline retrieval | Independent SciFact BM25, 300 queries | Full model ablation and failure analysis |
 | HTTP performance | 200 synthetic documents, 160 requests, 8 workers | Distributed and LLM load, production SLOs |
-| Deployment | Local Docker Compose | Container smoke run verification, TLS, secret management, backups and monitoring |
+| Deployment | Local Docker Compose build/startup/search smoke passed | TLS, secret management, backups and monitoring |
 
 ## Acceptance criteria
 
@@ -20,7 +20,7 @@ This checklist separates implemented behavior, verified evidence, and open risks
 - P95 below one second: achieved for the documented local HTTP workload only.
 - Zero unauthorized passages: observed in the documented workload and tested cases; not a security guarantee.
 - Citation correctness, faithfulness and abstention accuracy thresholds: not yet measured on an independent answer dataset.
-- Reproducible local deployment: documented; full model and container validation must be verified separately.
+- Reproducible local deployment: Docker keyword-mode smoke test passed; full-model deployment validation remains outstanding.
 
 ## Design choices
 
