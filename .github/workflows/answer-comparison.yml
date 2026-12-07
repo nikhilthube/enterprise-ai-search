@@ -1,0 +1,28 @@
+name: Exploratory larger answer model
+on:
+  push:
+    paths:
+      - '.github/workflows/answer-comparison.yml'
+  workflow_dispatch:
+jobs:
+  comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TOKENIZERS_PARALLELISM: 'false'
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-dev.txt
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install 'transformers>=4.48,<6' 'accelerate>=1,<2' 'huggingface-hub>=0.27,<2'
+      - run: python -m evaluation.answer_quality --model Qwen/Qwen2.5-1.5B-Instruct
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: larger-answer-model
+          path: evaluation-results/answers/

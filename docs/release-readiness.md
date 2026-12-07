@@ -5,10 +5,10 @@ This checklist separates implemented behavior, verified evidence, and open risks
 | Area | Evidence | Remaining |
 |---|---|---|
 | Local retrieval and synchronization | Unit and regression tests, benchmark | Larger corpus and background incremental ingestion |
-| Distributed search | Real-service CI with fixture vectors, incremental refresh and cleanup passed | Real-model smoke passed; outbox, automated generation retention, concurrent load |
-| Document access | ACL, citation, token revocation, stale-index checks | SSO, token expiry, tenant isolation, audited revocation, race analysis |
+| Distributed search | Real-service CI with fixture vectors, incremental refresh and cleanup passed | Real-model smoke passed; coalescing durable worker implemented (CI pending);, automated generation retention, concurrent load |
+| Document access | ACL, citation, token revocation, stale-index checks | SSO, tenant isolation, tamper-evident audit and race analysis; token expiry and local admin events implemented (CI pending) |
 | Parsing | Format-specific test files | OCR accuracy, sandboxing, complex structure and malformed-file tests |
-| AI answers | Exact-quote, invalid citation, abstention and revocation fixtures | Live local-model synthetic suite added, results pending; independent entailment, provider-specific and injection evaluation |
+| AI answers | Exact-quote, invalid citation, abstention and revocation fixtures | Live local 0.5B baseline measured 25% case accuracy; larger model exploratory comparison pending; independent entailment and provider-specific evaluation |
 | Browser | TypeScript compilation, Playwright against actual FastAPI, real screenshot capture | Accessibility audit, dependency lockfile, broader browser coverage |
 | Offline retrieval | Full four-way SciFact ablation, 300 queries | Independent enterprise-specific passage benchmark and development-set optimization |
 | HTTP performance | 200 synthetic documents, 160 requests, 8 workers | Distributed and LLM load, production SLOs |

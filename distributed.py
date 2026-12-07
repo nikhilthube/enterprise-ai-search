@@ -46,6 +46,10 @@ class PostgresStore(Store):
                 "CREATE INDEX IF NOT EXISTS passages_doc ON passages(doc_id)",
                 "CREATE INDEX IF NOT EXISTS acl_group ON acl(grp,doc_id)",
                 "CREATE TABLE IF NOT EXISTS users(token_hash TEXT PRIMARY KEY, groups_json TEXT NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS token_expiry(token_hash TEXT PRIMARY KEY REFERENCES users(token_hash) ON DELETE CASCADE, expires_at DOUBLE PRECISION NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS admin_audit(id TEXT PRIMARY KEY, event TEXT NOT NULL, event_at DOUBLE PRECISION NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS indexing_job(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision BIGINT NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_attempt DOUBLE PRECISION NOT NULL DEFAULT 0, updated_at DOUBLE PRECISION NOT NULL DEFAULT 0, error_code TEXT)",
+                "INSERT INTO indexing_job(singleton) VALUES(1) ON CONFLICT DO NOTHING",
                 "CREATE TABLE IF NOT EXISTS index_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT, model_id TEXT)",
                 "ALTER TABLE index_state ADD COLUMN IF NOT EXISTS retired_generation TEXT",
                 "ALTER TABLE index_state ADD COLUMN IF NOT EXISTS retired_model_id TEXT",
@@ -57,14 +61,9 @@ class PostgresStore(Store):
         from psycopg.rows import dict_row
         with psycopg.connect(self.dsn,row_factory=dict_row,connect_timeout=5) as conn:
             yield PgConnection(conn)
-    def provision(self,token,groups):
-        if len(token)<24 or not groups or not all(isinstance(g,str) and g for g in groups):
-            raise ValueError("Use a strong token and nonempty groups")
-        with self.connect() as db:
-            db.execute("INSERT INTO users VALUES (?,?) ON CONFLICT(token_hash) DO UPDATE SET groups_json=excluded.groups_json",
-                       (digest(token),json.dumps(sorted(set(groups)))))
     def invalidate_indexes(self,db):
         db.execute("UPDATE index_state SET retired_generation=COALESCE(generation,retired_generation), retired_model_id=COALESCE(model_id,retired_model_id), generation=NULL, model_id=NULL WHERE singleton=1")
+        db.execute("UPDATE indexing_job SET revision=revision+1,status='pending',attempts=0,next_attempt=0,updated_at=EXTRACT(EPOCH FROM NOW()),error_code=NULL WHERE singleton=1")
     def rebuild(self,embed):
         if self.indexes is None:
             raise IndexUnavailable("Index services not configured")
