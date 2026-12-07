@@ -1,87 +1,144 @@
-# Enterprise AI Search
+# Knowledge — Enterprise AI Search
 
-An evidence-first enterprise knowledge search project inspired by Glean. This is a local prototype, not a production deployment.
+A Glean-inspired search engine that finds company documents and selects evidence for AI answers while respecting document-level permissions.
 
-## Quick start
+Built with FastAPI, PostgreSQL, Elasticsearch, Qdrant, BGE embedding and reranking models, React and TypeScript. A SQLite baseline is available for a simple local demo. This is a tested portfolio prototype, **not a production-ready deployment**.
 
-    python -m venv .venv
-    # Activate your virtual environment
-    pip install -r requirements-dev.txt
-    python cli.py sync corpus
-    python cli.py provision employee
-    uvicorn api:app --reload
+## What it does
 
-Choose a unique random token (24+ characters) at provisioning. Open http://127.0.0.1:8000 for the search interface or /docs for API documentation. Try "travel expense claims". Provision a separate finance token to test authorization.
+- Search with BM25 keyword matching, dense semantic retrieval, reciprocal rank fusion (RRF), and optional cross-encoder reranking.
+- Index Markdown, text, PDF, DOCX, XLSX and HTML. Optional local Tesseract OCR handles text-empty PDF pages.
+- Restrict results and source previews to documents the user may access.
+- Select verbatim, source-linked excerpts using an optional LLM; reject invented quotes and abstain when evidence is unavailable.
+- Synchronize local files, track versions, and invalidate deleted or changed passages.
+- Provide a responsive search interface with source previews and light/dark themes.
 
-## Search architecture
+## Try it locally
 
-Manifest → atomic document sync → versioned SQLite passages and group ACLs → authorized snapshot → BM25 / optional dense retrieval → reciprocal rank fusion → optional cross-encoder → authorization recheck → results and citation verification.
+Requirements: Python 3.12. For the React interface, Node 22. For the distributed setup, Docker Compose.
 
-- Markdown, plain text, PDF, DOCX, XLSX and HTML ingestion, incremental updates and deletion.
-- Exact BM25, optional BGE embeddings and cross-encoder via sentence-transformers.
-- Deny-by-default group permissions; hashed bearer tokens.
-- React + TypeScript search workspace, source preview, light/dark appearance and optional retrieval details; HTML fallback when not built. Tokens remain in memory.
-- Optional LLM-selected extractive answers with exact source quotations, permission rechecks and abstention.
-- Install requirements-dense.txt for semantic and reranking modes; model downloads required. The Docker image supports keyword mode only.
-- Local Docker Compose: docker compose up --build -d, then docker compose exec api python cli.py sync corpus and docker compose exec api python cli.py provision employee.
+```bash
+python -m venv .venv
+# Activate .venv (Windows PowerShell: .venv\Scripts\Activate.ps1)
+# Linux/macOS: source .venv/bin/activate
+pip install -r requirements-dev.txt
+python cli.py sync corpus
+python cli.py provision employee
+uvicorn api:app --no-access-log
+```
 
-## Tests and evaluation
+Choose a random token of at least 24 characters when prompted. Open http://127.0.0.1:8000 and enter that token. Search for "travel expense claims". Create a separate finance token with `python cli.py provision finance` to compare access. All bundled documents are fictional. API docs: http://127.0.0.1:8000/docs.
 
-    python -m pytest -q
-    python benchmark.py
+For the React UI, build before starting FastAPI:
 
-The previous 11-test retrieval suite passed GitHub Actions. The 19-test retrieval and parser suite also passed GitHub Actions. The real-service distributed CI workflow also passed (using fixture embeddings). The answer pipeline CI also passed. The React build and browser integration workflow also passed. Independent evaluation runs in a separate workflow; see Actions for measured results. The four-document synthetic benchmark contains eight easy questions; it is not an independent benchmark. Real embedding/reranking models, browser and Docker have not been exercised in the development environment.
+```bash
+cd frontend
+npm install
+npm run build
+cd ..
+uvicorn api:app --no-access-log
+```
 
-## Remaining work
+Alternatively, `docker compose up --build -d` builds the React UI and backend together. Seed with `docker compose exec api python cli.py sync corpus` and provision using `docker compose exec api python cli.py provision employee`. The default image supports keyword retrieval only. For development, run `npm run dev` from frontend while FastAPI runs on port 8000.
 
-Distributed index lifecycle/cleanup and incremental outbox, scanned-PDF OCR quality evaluation, server-side retrieval diagnostics and evaluation dashboard, free-form grounded synthesis, independent citation relevance/entailment evaluation, full measured ablation and held-out enterprise dataset, load tests and security hardening. See docs/design.md. Do not deploy this prototype with sensitive company data.
+## Architecture
 
-## Ingestion and citations
+```mermaid
+flowchart TD
+    A[Local documents and ACL manifest] --> B[Parse, chunk, hash, version]
+    B --> P[(PostgreSQL authority)]
+    P --> E[(Elasticsearch BM25)]
+    P --> Q[(Qdrant vectors)]
+    U[React search workspace] --> F[FastAPI]
+    F --> P
+    F --> E
+    F --> Q
+    E --> R[RRF and optional reranker]
+    Q --> R
+    R --> V[Recheck authorized IDs in PostgreSQL]
+    V --> L[Optional LLM excerpt selection]
+    L --> C[Validate quotations and recheck all evidence]
+    V --> U
+    C --> U
+```
 
-PDF citations identify page and extracted line, DOCX heading and paragraph/table row, XLSX visible sheet and row, HTML extracted line. Formulas are indexed as written; hidden worksheets are skipped. Document permissions do not imply cell-level permissions. Input limits: 15 MiB, 250 PDF pages, 20,000 spreadsheet rows and 2 million extracted characters. Empty or invalid files abort sync atomically. OCR requires local Tesseract English language data and `SEARCH_OCR_ENABLED=1` during sync; Docker includes Tesseract. Text-empty PDF pages require explicit OCR, including blank pages. Mixed image/text pages and complex layout reconstruction are not supported. OCR accuracy has not been benchmarked. Parser revisions invalidate prior citation IDs.
+PostgreSQL is the authority for current document content and ACLs. Both indexes receive filters containing only authorized passage IDs. The server intersects returned IDs with authoritative results before reranking and checks authorization again before returning content. Full index generations are built and verified before publication. A changed document invalidates the current generation until an explicit rebuild. SQLite provides a separate baseline.
+
+## Verified results
+
+These numbers come from actual GitHub Actions logs, not estimates.
+
+| Independent SciFact benchmark | BM25 |
+|---|---:|
+| Documents / test queries | 5,183 / 300 |
+| Recall@10 | 77.28% |
+| nDCG@10 | 0.6498 |
+| MRR@10 | 0.6145 |
+| Queries with no relevant result in top 10 | 62 |
+| Offline P95 | 4.80 ms |
+
+The original targets of 85% Recall@10 and 0.75 nDCG@10 were not met by BM25. Dense, hybrid and reranked scores are pending the full-model run; the offline benchmark is document-level, not deployed passage search.
+
+| Local HTTP benchmark | Result |
+|---|---:|
+| Synthetic documents / concurrent workers | 200 / 8 |
+| Successful requests | 160 / 160 |
+| Throughput | 52.77 requests/s |
+| P95 / P99 latency | 162.22 / 166.17 ms |
+| Unauthorized passages observed | 0 |
+
+The HTTP workload used SQLite keyword retrieval, not distributed search or LLM generation.
+
+**CI:** 49 backend tests passed (2 service tests skipped in that job), 2/2 real-service integration tests passed separately with deterministic embeddings, and 3/3 Playwright browser tests passed.
+
+Sources: [baseline report](docs/baseline-results.md) · [validation report](docs/validation-results.md) · [full retrieval evaluation](https://github.com/nikhilthube/enterprise-ai-search/actions/runs/47876050771) · [all CI runs](https://github.com/nikhilthube/enterprise-ai-search/actions).
+
+## Reproduce the evaluation
+
+```bash
+python -m pytest -q
+python benchmark.py
+python -m evaluation.scifact
+python scripts/load_test.py
+pip install -r requirements-dense.txt
+python -m evaluation.scifact --full
+```
+
+The independent [BEIR SciFact](https://github.com/beir-cellar/beir/wiki/Datasets-available) runner checks the archive MD5 and records SHA-256. It compares BM25, dense, RRF and reranked retrieval on the same judged queries. Results include hardware, model revisions, per-query metrics, latency percentiles and zero-recall cases. Open `evaluation-results/index.html` for the dashboard and `report.json` for the data. The load test writes `evaluation-results/load.json`. Use the same query set for comparisons; avoid tuning on test labels. The GitHub evaluation workflow supports manual full-model dispatch. The browser CI job uploads real screenshots from synthetic-data tests.
 
 ## Distributed search (experimental)
 
-Keep SQLite for the baseline or start three loopback-only services:
+```bash
+docker compose -f compose.search.yaml up -d
+pip install -r requirements-dense.txt
+export SEARCH_POSTGRES_DSN=postgresql://search:local-search-only@localhost:5432/search
+python cli.py sync corpus
+python cli.py provision employee
+python cli.py rebuild
+uvicorn api:app --no-access-log
+```
 
-    docker compose -f compose.search.yaml up -d
-    pip install -r requirements-dense.txt
-    export SEARCH_POSTGRES_DSN=postgresql://search:local-search-only@localhost:5432/search
-    python cli.py sync corpus
-    python cli.py provision employee
-    python cli.py rebuild
-    uvicorn api:app --reload
+In PowerShell, use `$env:SEARCH_POSTGRES_DSN = 'postgresql://search:local-search-only@localhost:5432/search'`. Run sync and rebuild after changes. The services bind to loopback, use development credentials and do not enable TLS/service authentication. Never expose them publicly. Old and failed index generations require manual operational cleanup; the corpus is capped at 10,000 passages.
 
-Set the same environment in each shell. In PowerShell use `$env:SEARCH_POSTGRES_DSN = 'postgresql://search:local-search-only@localhost:5432/search'`. PostgreSQL stores the authoritative current documents, passages and group ACLs. Elasticsearch executes BM25; Qdrant executes vector search. Both receive authorized passage ID filters and return only IDs. PostgreSQL rechecks results before delivery. A sync with changes invalidates the published index generation; rebuild explicitly before searching again. Index publication is serialized and only occurs after both services report matching counts. Failed builds may leave orphan generations; removal is manual and must not delete a generation used by in-flight requests. Full derived-index rebuilds are intentionally used in this prototype; no incremental outbox yet. No TLS or service authentication is enabled in the local Compose file; never expose it publicly. Corpus capped at 10,000 passages. Distributed CI exercises real services using deterministic fixture embeddings, not real-model quality. Real-model, load and operational security evaluation remain outstanding.
+## Optional AI answers
 
-## AI-selected cited answers (optional)
+Set `SEARCH_LLM_ENDPOINT` to an approved OpenAI-compatible chat completions URL (for example, a compatible local provider at `http://127.0.0.1:11434/v1/chat/completions`), `SEARCH_LLM_MODEL` to its model name, and optionally `SEARCH_LLM_API_KEY` in your environment. Remote endpoints must use HTTPS. The default system makes no LLM requests. Enabling the provider sends the question and authorized source passages to that provider; use synthetic data or an approved private service.
 
-The default search works without an LLM. To enable `POST /answer` and the Ask AI button, set `SEARCH_LLM_ENDPOINT` to an administrator-approved OpenAI-compatible chat completions endpoint (full URL, e.g. `http://127.0.0.1:11434/v1/chat/completions` for a locally running compatible provider), `SEARCH_LLM_MODEL` to its installed model name, and optionally `SEARCH_LLM_API_KEY` in your environment. No secrets belong in Git. Remote endpoints must use HTTPS. This sends the user's question and authorized document passages to the configured provider; use only synthetic data or an approved private endpoint. The service does not send anything to an LLM by default. Answers consist only of model-selected verbatim quotes; the server validates exact substrings, source IDs, and all context permissions again after generation. The model may mark possible conflicts; the server requires quotations from two documents but does not verify that they logically contradict. Quote fidelity is not semantic relevance, completeness, or factual correctness. No live LLM or prompt injection benchmark has been run; tests use controlled selector fixtures. The existing `/evidence` endpoint remains available without an LLM.
+The model selects exact excerpts, not unrestricted summaries. Server checks validate citations, quoted text, and current permissions for all supplied context. Possible conflicts are model signals, not proven contradictions. Exact quotations do not establish relevance or truth. Tests use controlled selector fixtures; live model accuracy and prompt injection resistance are not established.
 
-## React frontend
+## Ingestion and security
 
-The Docker build compiles and serves the React interface automatically. For local development with Node 22:
+The trusted local manifest maps documents to explicit permission groups. PDF locations are page/extracted line, DOCX heading and paragraph/table row, XLSX visible sheet/row, and HTML extracted line. Workbook formulas are indexed without execution. OCR is opt-in via `SEARCH_OCR_ENABLED=1` during sync and requires local Tesseract English language data. Input and archive expansion limits apply; complex layout, mixed image/text pages and OCR accuracy remain limitations.
 
-    cd frontend
-    npm install
-    npm run build
-    cd ..
-    uvicorn api:app --reload
+Use POST /search and POST /answer rather than the deprecated query-string endpoints. The React app keeps tokens in memory. Source text is rendered as text, not executable HTML. Responses are marked no-store, and the home page has CSP and frame-denial headers. These protections are not a security audit.
 
-Build before starting FastAPI so `/assets` is mounted. Alternatively run `npm run dev` from frontend while the backend runs on port 8000. Search, Ask AI, source preview, returned-document filtering and theme switching use the existing APIs. Retrieval details display requested mode, returned order and measured browser round-trip only; backend scores and evaluation metrics are not yet exposed. Tokens are not persisted. Browser tests use a disposable local SQLite database and real FastAPI endpoints; AI abstention is tested with no provider configured. Test commands: `python scripts/seed_ui.py`, then `cd frontend && npx playwright install chromium && npm test` after building. A lockfile is not included yet; npm resolves allowed dependency ranges on install. No screenshot or frontend CI result is claimed until verified.
+See [architecture and threat model](docs/design.md) and [release readiness](docs/release-readiness.md). Remaining work includes SSO/token lifecycle, tenant isolation, audit logging, distributed load testing, incremental indexing/outbox and index cleanup, live answer evaluation, independent enterprise-specific test data, OCR quality and dependency lockfiles. Do not use sensitive company data in this prototype.
 
-## Independent retrieval evaluation
+## Project layout
 
-Run the official [BEIR SciFact](https://github.com/beir-cellar/beir/wiki/Datasets-available) test split using the complete public corpus. The downloader checks the published archive MD5 and records SHA-256. BM25 uses the local tokenizer and formula; full ablation adds BGE-small dense vectors, reciprocal rank fusion and BGE cross-encoder reranking. This is offline document-level retrieval, not deployed Elasticsearch/Qdrant latency, chunk-level evaluation, ACL or answer quality.
-
-    python -m evaluation.scifact
-    pip install -r requirements-dense.txt
-    python -m evaluation.scifact --full
-
-Use `--limit 30` for a deterministic subset (seed 42); compare identical query sets only. The report records downloaded model revisions, hardware, per-query results, Recall@5/10, Precision@5, MRR, nDCG, latency percentiles and missed queries. Open `evaluation-results/index.html` for the standalone dashboard or inspect `report.json`. Missing methods are explicitly not measured. The evaluation workflow automatically runs BM25 on pushes that change evaluation code; manually run it with full enabled to measure the four-way ablation. The run uploads both report files. No target attainment is assumed. Avoid tuning on test data.
-
-## Verified baseline and validation
-
-See [measured SciFact baseline](docs/baseline-results.md): 5,183 documents, 300 judged queries, BM25 Recall@10 0.7728, nDCG@10 0.6498, and 62 zero-recall queries. Neither original accuracy target was met. These are offline results, not API timings. A commit marked `[full-eval]` that changes the evaluation workflow triggers the full CPU model evaluation; manual dispatch also remains available. Check the Actions run before citing full-model results.
-
-The React UI and HTML fallback use POST /search to keep queries out of URLs. Legacy GET /search and GET /evidence remain deprecated for compatibility; avoid them with sensitive questions. Docker disables Uvicorn access logs; configure upstream logging and TLS separately. The home page has CSP and frame-denial headers (the legacy fallback permits inline scripts). Run `python scripts/load_test.py` for a bounded, local-only concurrent HTTP benchmark against synthetic data. CI uploads measured latency, throughput, failures and permission leakage counts. This is not a production security audit; rate limits, SSO, tenant isolation, audit logs, distributed load tests and operational index cleanup remain outstanding.
+- `api.py`, `cli.py` — HTTP API and local administration.
+- `search.py`, `distributed.py` — local and distributed retrieval.
+- `ingestion.py`, `answers.py` — document parsing and verified extractive answers.
+- `frontend/` — React/TypeScript UI and browser tests.
+- `evaluation/`, `scripts/` — benchmark and test utilities.
+- `tests/`, `docs/`, `.github/workflows/` — validation and reproducibility.

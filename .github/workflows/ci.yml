@@ -48,3 +48,32 @@ jobs:
         working-directory: frontend
       - run: npm test
         working-directory: frontend
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: portfolio-screenshots
+          path: frontend/test-results/portfolio/
+  docker-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up --build -d
+      - name: Check container startup
+        run: |
+          timeout 90 bash -c 'until curl -fsS http://127.0.0.1:8000/health; do sleep 2; done'
+          docker compose exec -T api python cli.py sync corpus
+          docker compose exec -T api python -c 'from search import Store; import os; Store(os.environ["SEARCH_DB"]).provision("employee-container-test-token-12345", ["employee"])'
+          python - <<'PY'
+          import urllib.request, json
+          host="http://127.0.0.1:8000"
+          html=urllib.request.urlopen(host+"/").read().decode()
+          assert "/assets/" in html, "Expected compiled frontend"
+          request=urllib.request.Request(host+"/search",data=json.dumps({"q":"travel expense claims"}).encode(),headers={"Content-Type":"application/json","Authorization":"Bearer employee-container-test-token-12345"},method="POST")
+          result=json.load(urllib.request.urlopen(request))
+          assert result["results"] and result["results"][0]["doc_id"]=="travel"
+          PY
+      - if: always()
+        run: docker compose logs --tail=100
+      - if: always()
+        run: docker compose down -v
