@@ -21,7 +21,7 @@ Manifest → atomic document sync → versioned SQLite passages and group ACLs �
 - Exact BM25, optional BGE embeddings and cross-encoder via sentence-transformers.
 - Deny-by-default group permissions; hashed bearer tokens.
 - Same-origin HTML search interface with no persisted tokens; not React.
-- Evidence endpoint deliberately abstains from generated answers.
+- Optional LLM-selected extractive answers with exact source quotations, permission rechecks and abstention.
 - Install requirements-dense.txt for semantic and reranking modes; model downloads required. The Docker image supports keyword mode only.
 - Local Docker Compose: docker compose up --build -d, then docker compose exec api python cli.py sync corpus and docker compose exec api python cli.py provision employee.
 
@@ -30,11 +30,11 @@ Manifest → atomic document sync → versioned SQLite passages and group ACLs �
     python -m pytest -q
     python benchmark.py
 
-The previous 11-test retrieval suite passed GitHub Actions. The 19-test retrieval and parser suite also passed GitHub Actions. This revision adds real-service distributed tests; check Actions for current results. The four-document synthetic benchmark contains eight easy questions; it is not an independent benchmark. Real embedding/reranking models, browser and Docker have not been exercised in the development environment.
+The previous 11-test retrieval suite passed GitHub Actions. The 19-test retrieval and parser suite also passed GitHub Actions. The real-service distributed CI workflow also passed (using fixture embeddings). This revision adds answer pipeline regression tests; check Actions for current results. The four-document synthetic benchmark contains eight easy questions; it is not an independent benchmark. Real embedding/reranking models, browser and Docker have not been exercised in the development environment.
 
 ## Remaining work
 
-Distributed index lifecycle/cleanup and incremental outbox, scanned-PDF OCR quality evaluation, a React UI, grounded LLM generation and citation entailment evaluation, independent held-out dataset, load tests and security hardening. See docs/design.md. Do not deploy this prototype with sensitive company data.
+Distributed index lifecycle/cleanup and incremental outbox, scanned-PDF OCR quality evaluation, a React UI, free-form grounded synthesis, independent citation relevance/entailment evaluation, independent held-out dataset, load tests and security hardening. See docs/design.md. Do not deploy this prototype with sensitive company data.
 
 ## Ingestion and citations
 
@@ -53,3 +53,7 @@ Keep SQLite for the baseline or start three loopback-only services:
     uvicorn api:app --reload
 
 Set the same environment in each shell. In PowerShell use `$env:SEARCH_POSTGRES_DSN = 'postgresql://search:local-search-only@localhost:5432/search'`. PostgreSQL stores the authoritative current documents, passages and group ACLs. Elasticsearch executes BM25; Qdrant executes vector search. Both receive authorized passage ID filters and return only IDs. PostgreSQL rechecks results before delivery. A sync with changes invalidates the published index generation; rebuild explicitly before searching again. Index publication is serialized and only occurs after both services report matching counts. Failed builds may leave orphan generations; removal is manual and must not delete a generation used by in-flight requests. Full derived-index rebuilds are intentionally used in this prototype; no incremental outbox yet. No TLS or service authentication is enabled in the local Compose file; never expose it publicly. Corpus capped at 10,000 passages. Distributed CI exercises real services using deterministic fixture embeddings, not real-model quality. Real-model, load and operational security evaluation remain outstanding.
+
+## AI-selected cited answers (optional)
+
+The default search works without an LLM. To enable `POST /answer` and the Ask AI button, set `SEARCH_LLM_ENDPOINT` to an administrator-approved OpenAI-compatible chat completions endpoint (full URL, e.g. `http://127.0.0.1:11434/v1/chat/completions` for a locally running compatible provider), `SEARCH_LLM_MODEL` to its installed model name, and optionally `SEARCH_LLM_API_KEY` in your environment. No secrets belong in Git. Remote endpoints must use HTTPS. This sends the user's question and authorized document passages to the configured provider; use only synthetic data or an approved private endpoint. The service does not send anything to an LLM by default. Answers consist only of model-selected verbatim quotes; the server validates exact substrings, source IDs, and all context permissions again after generation. The model may mark possible conflicts; the server requires quotations from two documents but does not verify that they logically contradict. Quote fidelity is not semantic relevance, completeness, or factual correctness. No live LLM or prompt injection benchmark has been run; tests use controlled selector fixtures. The existing `/evidence` endpoint remains available without an LLM.

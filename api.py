@@ -7,6 +7,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.responses import FileResponse
 from search import Store, evidence_answer
 from distributed import make_store, IndexUnavailable
+from answers import configured_selector, build_answer, abstain, ProviderUnavailable
+from pydantic import BaseModel, Field
 
 app=FastAPI(title='Enterprise AI Search',version='0.2.0')
 bearer=HTTPBearer(auto_error=False)
@@ -51,6 +53,32 @@ def search(q: str=Query(min_length=1,max_length=500),limit:int=Query(10,ge=1,le=
 def evidence(q: str=Query(min_length=1,max_length=500),token:str=Depends(auth)):
     try: return evidence_answer(q,store().search(token,q,5))
     except PermissionError: raise HTTPException(401,'Invalid token')
+class AnswerRequest(BaseModel):
+    question: str = Field(min_length=1,max_length=500)
+    mode: Literal['bm25','dense','hybrid'] = 'bm25'
+    rerank: bool = False
+
+@app.post('/answer')
+def answer(request: AnswerRequest,token: str=Depends(auth)):
+    try:
+        db=store()
+        with db.connect() as conn:
+            db.authorized(conn,token)
+        try:
+            selector=configured_selector()
+        except ProviderUnavailable:
+            return abstain('provider_unavailable')
+        if selector is None:
+            return abstain('llm_not_configured')
+        embed=(lambda texts:model().encode(texts,normalize_embeddings=True)) if request.mode!='bm25' else None
+        rank=(lambda pairs:cross_encoder().predict(pairs)) if request.rerank else None
+        results=db.search(token,request.question,8,request.mode,embed,rank)
+        return build_answer(db,token,request.question,results,selector)
+    except PermissionError:
+        raise HTTPException(401,'Invalid token')
+    except (ImportError,OSError):
+        raise HTTPException(503,'Model unavailable')
+
 @app.get('/passages/{passage_id}')
 def citation(passage_id:str,token:str=Depends(auth)):
     try: result=store().citation(token,passage_id)
