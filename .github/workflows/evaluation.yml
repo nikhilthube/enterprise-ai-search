@@ -1,0 +1,62 @@
+name: Independent retrieval evaluation
+on:
+  push:
+    paths:
+      - 'evaluation/**'
+      - 'search.py'
+      - '.github/workflows/evaluation.yml'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run dense, hybrid and reranking ablation using CPU models
+        type: boolean
+        default: true
+      limit:
+        description: Query limit (0 means full official test split)
+        type: number
+        default: 0
+jobs:
+  scifact:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TOKENIZERS_PARALLELISM: 'false'
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Install CPU models
+        if: github.event_name == 'workflow_dispatch' && inputs.full
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-dense.txt
+      - name: Run measured evaluation
+        env:
+          FULL: ${{ inputs.full }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          args=()
+          if [ "$FULL" = "true" ]; then args+=(--full); fi
+          if [ -n "$LIMIT" ] && [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
+          python -m evaluation.scifact "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scifact-evaluation
+          path: evaluation-results/
+          if-no-files-found: error
+      - name: Publish summary
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r=json.load(open("evaluation-results/report.json"))
+          print("## SciFact test split — measured retrieval results")
+          print(f"{r['corpus_size']} documents; {r['query_count']} queries; offline document-level test")
+          print("| Method | Recall@10 | nDCG@10 | MRR@10 | P95 ms |")
+          print("|---|---:|---:|---:|---:|")
+          for name,m in r["aggregate"].items():
+              print(f"| {name} | {m['recall@10']:.4f} | {m['ndcg@10']:.4f} | {m['mrr@10']:.4f} | {m['p95_ms']:.2f} |")
+          PY

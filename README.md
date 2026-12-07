@@ -30,11 +30,11 @@ Manifest → atomic document sync → versioned SQLite passages and group ACLs �
     python -m pytest -q
     python benchmark.py
 
-The previous 11-test retrieval suite passed GitHub Actions. The 19-test retrieval and parser suite also passed GitHub Actions. The real-service distributed CI workflow also passed (using fixture embeddings). The answer pipeline CI also passed. This revision adds TypeScript build and browser integration tests; check Actions for current results. The four-document synthetic benchmark contains eight easy questions; it is not an independent benchmark. Real embedding/reranking models, browser and Docker have not been exercised in the development environment.
+The previous 11-test retrieval suite passed GitHub Actions. The 19-test retrieval and parser suite also passed GitHub Actions. The real-service distributed CI workflow also passed (using fixture embeddings). The answer pipeline CI also passed. The React build and browser integration workflow also passed. Independent evaluation runs in a separate workflow; see Actions for measured results. The four-document synthetic benchmark contains eight easy questions; it is not an independent benchmark. Real embedding/reranking models, browser and Docker have not been exercised in the development environment.
 
 ## Remaining work
 
-Distributed index lifecycle/cleanup and incremental outbox, scanned-PDF OCR quality evaluation, server-side retrieval diagnostics and evaluation dashboard, free-form grounded synthesis, independent citation relevance/entailment evaluation, independent held-out dataset, load tests and security hardening. See docs/design.md. Do not deploy this prototype with sensitive company data.
+Distributed index lifecycle/cleanup and incremental outbox, scanned-PDF OCR quality evaluation, server-side retrieval diagnostics and evaluation dashboard, free-form grounded synthesis, independent citation relevance/entailment evaluation, full measured ablation and held-out enterprise dataset, load tests and security hardening. See docs/design.md. Do not deploy this prototype with sensitive company data.
 
 ## Ingestion and citations
 
@@ -69,3 +69,13 @@ The Docker build compiles and serves the React interface automatically. For loca
     uvicorn api:app --reload
 
 Build before starting FastAPI so `/assets` is mounted. Alternatively run `npm run dev` from frontend while the backend runs on port 8000. Search, Ask AI, source preview, returned-document filtering and theme switching use the existing APIs. Retrieval details display requested mode, returned order and measured browser round-trip only; backend scores and evaluation metrics are not yet exposed. Tokens are not persisted. Browser tests use a disposable local SQLite database and real FastAPI endpoints; AI abstention is tested with no provider configured. Test commands: `python scripts/seed_ui.py`, then `cd frontend && npx playwright install chromium && npm test` after building. A lockfile is not included yet; npm resolves allowed dependency ranges on install. No screenshot or frontend CI result is claimed until verified.
+
+## Independent retrieval evaluation
+
+Run the official [BEIR SciFact](https://github.com/beir-cellar/beir/wiki/Datasets-available) test split using the complete public corpus. The downloader checks the published archive MD5 and records SHA-256. BM25 uses the local tokenizer and formula; full ablation adds BGE-small dense vectors, reciprocal rank fusion and BGE cross-encoder reranking. This is offline document-level retrieval, not deployed Elasticsearch/Qdrant latency, chunk-level evaluation, ACL or answer quality.
+
+    python -m evaluation.scifact
+    pip install -r requirements-dense.txt
+    python -m evaluation.scifact --full
+
+Use `--limit 30` for a deterministic subset (seed 42); compare identical query sets only. The report records downloaded model revisions, hardware, per-query results, Recall@5/10, Precision@5, MRR, nDCG, latency percentiles and missed queries. Open `evaluation-results/index.html` for the standalone dashboard or inspect `report.json`. Missing methods are explicitly not measured. The evaluation workflow automatically runs BM25 on pushes that change evaluation code; manually run it with full enabled to measure the four-way ablation. The run uploads both report files. No target attainment is assumed. Avoid tuning on test data.

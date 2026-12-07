@@ -21,3 +21,7 @@ The model has no tools, receives bounded authorized source text, and returns a s
 ## Browser interface
 
 React is served same-origin by FastAPI after a Vite build. Access tokens are held in component memory; changing or clearing identity aborts active requests and clears rendered search results, answers and previews. Epoch guards prevent stale responses from overwriting a new identity. Source previews reauthorize using the backend; revoked or changed citations clear displayed evidence. React renders source text as text, never raw HTML. Filter controls apply only to returned passages. Diagnostics are client timing and requested options, not invented server scores. Browser memory and already delivered text cannot be retroactively erased. Production authentication, CSP, audited frontend dependencies and broader accessibility testing remain outstanding.
+
+## Independent evaluation
+
+BEIR SciFact provides external relevance judgments. Default depth 100 and rerank depth 20, exact cosine rather than approximate vector search, and a common query set for all methods. Report graded nDCG, precision, recall, MRR, serial offline CPU latency and failure cases. The benchmark is distinct from deployed passage search and cannot establish end-to-end latency or answer quality. Keep test data out of tuning decisions. No dataset content or model weights are committed.
