@@ -1,0 +1,174 @@
+"""PostgreSQL authority and disposable, generation-scoped search indexes.
+
+The local baseline is retained for controlled comparisons. Distributed search
+fails closed on an absent or stale index generation.
+"""
+from contextlib import contextmanager
+import json
+import math
+import os
+import uuid
+from search import Store, digest, fuse, tokens
+
+LOCK = 832416072
+MAX_PASSAGES = 10000
+class IndexUnavailable(RuntimeError):
+    pass
+
+class PgConnection:
+    def __init__(self, conn):
+        self.conn = conn
+    def execute(self, sql, args=()):
+        if sql == "BEGIN":
+            sql = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
+        elif sql == "BEGIN IMMEDIATE":
+            sql = f"SELECT pg_advisory_xact_lock({LOCK})"
+        return self.conn.execute(sql.replace("?", "%s"),args)
+    def executemany(self, sql, rows):
+        with self.conn.cursor() as cursor:
+            cursor.executemany(sql.replace("?", "%s"),rows)
+
+class PostgresStore(Store):
+    def __init__(self, dsn, indexes=None, model_id=None):
+        self.dsn=dsn
+        self.indexes=indexes
+        self.model_id=model_id or os.getenv("EMBED_MODEL","BAAI/bge-small-en-v1.5")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for sql in (
+                "CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY, version TEXT NOT NULL, title TEXT NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS acl(doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE, grp TEXT NOT NULL, PRIMARY KEY(doc_id,grp))",
+                "CREATE TABLE IF NOT EXISTS passages(id TEXT PRIMARY KEY, doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE, heading TEXT NOT NULL, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, body TEXT NOT NULL)",
+                "CREATE INDEX IF NOT EXISTS passages_doc ON passages(doc_id)",
+                "CREATE INDEX IF NOT EXISTS acl_group ON acl(grp,doc_id)",
+                "CREATE TABLE IF NOT EXISTS users(token_hash TEXT PRIMARY KEY, groups_json TEXT NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS index_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT, model_id TEXT)",
+                "INSERT INTO index_state(singleton) VALUES(1) ON CONFLICT DO NOTHING"):
+                db.execute(sql)
+    @contextmanager
+    def connect(self):
+        import psycopg
+        from psycopg.rows import dict_row
+        with psycopg.connect(self.dsn,row_factory=dict_row,connect_timeout=5) as conn:
+            yield PgConnection(conn)
+    def provision(self,token,groups):
+        if len(token)<24 or not groups or not all(isinstance(g,str) and g for g in groups):
+            raise ValueError("Use a strong token and nonempty groups")
+        with self.connect() as db:
+            db.execute("INSERT INTO users VALUES (?,?) ON CONFLICT(token_hash) DO UPDATE SET groups_json=excluded.groups_json",
+                       (digest(token),json.dumps(sorted(set(groups)))))
+    def invalidate_indexes(self,db):
+        db.execute("UPDATE index_state SET generation=NULL, model_id=NULL WHERE singleton=1")
+    def rebuild(self,embed):
+        if self.indexes is None:
+            raise IndexUnavailable("Index services not configured")
+        # Serializes publication with source sync. Readers see the previous committed
+        # authority until commit; no partially built generation is ever published.
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows=[dict(r) for r in db.execute("SELECT p.*, d.title FROM passages p JOIN docs d ON d.id=p.doc_id ORDER BY p.id LIMIT ?",(MAX_PASSAGES+1,))]
+            if len(rows)>MAX_PASSAGES:
+                raise IndexUnavailable("Prototype corpus limit exceeded")
+            generation="knowledge-"+uuid.uuid4().hex
+            self.indexes.build(generation,rows,embed)
+            db.execute("UPDATE index_state SET generation=?, model_id=? WHERE singleton=1",(generation,self.model_id))
+        return generation
+    def search(self,token,query,limit=10,mode="bm25",embed=None,rerank=None):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            rows=self.authorized(db,token)
+            state=db.execute("SELECT generation,model_id FROM index_state WHERE singleton=1").fetchone()
+        if not tokens(query) or not rows:
+            return []
+        if len(rows)>MAX_PASSAGES or not state["generation"] or self.indexes is None:
+            raise IndexUnavailable("Search indexes require rebuilding")
+        if mode not in ("bm25","dense","hybrid"):
+            raise ValueError("Unknown search mode")
+        allowed={r["id"]:r for r in rows}
+        generation=state["generation"]
+        depth=max(50,limit)
+        sparse=[]; dense=[]
+        if mode in ("bm25","hybrid"):
+            sparse=self.indexes.keyword(generation,query,list(allowed),depth)
+        if mode in ("dense","hybrid"):
+            if embed is None or state["model_id"]!=self.model_id:
+                raise IndexUnavailable("Embedding configuration changed; rebuild indexes")
+            vector=vector_list(embed([query])[0])
+            dense=self.indexes.semantic(generation,vector,list(allowed),depth)
+        # Never trust data or identity returned by a derived index.
+        sparse=[p for p in dict.fromkeys(sparse) if p in allowed]
+        dense=[p for p in dict.fromkeys(dense) if p in allowed]
+        ranking=sparse if mode=="bm25" else dense if mode=="dense" else fuse(sparse,dense)
+        if rerank and ranking:
+            candidates=ranking[:depth]
+            scores=rerank([(query,allowed[p]["title"]+" "+allowed[p]["body"]) for p in candidates])
+            if len(scores)!=len(candidates) or not all(math.isfinite(float(s)) for s in scores):
+                raise ValueError("Invalid reranker output")
+            ranking=[p for p,_ in sorted(zip(candidates,scores),key=lambda item:-float(item[1]))]
+        with self.connect() as db:
+            db.execute("BEGIN")
+            current={r["id"]:r for r in self.authorized(db,token)}
+            state=db.execute("SELECT generation FROM index_state WHERE singleton=1").fetchone()
+        if state["generation"]!=generation:
+            raise IndexUnavailable("Index generation changed during query; retry")
+        return [current[p] for p in ranking if p in current][:limit]
+
+def vector_list(vector):
+    result=[float(x) for x in vector]
+    if not result or not all(math.isfinite(v) for v in result):
+        raise ValueError("Invalid embedding vector")
+    return result
+
+class SearchIndexes:
+    def __init__(self,elastic_url,qdrant_url,elastic_key=None,qdrant_key=None):
+        import httpx
+        self.elastic=httpx.Client(base_url=elastic_url,timeout=45,headers={"Authorization":"ApiKey "+elastic_key} if elastic_key else {})
+        self.qdrant=httpx.Client(base_url=qdrant_url,timeout=45,headers={"api-key":qdrant_key} if qdrant_key else {})
+    def request(self,client,method,path,**kwargs):
+        import httpx
+        try:
+            res=client.request(method,path,**kwargs)
+            res.raise_for_status()
+            return res.json()
+        except (httpx.HTTPError,ValueError) as exc:
+            raise IndexUnavailable("Derived search service request failed") from exc
+    def build(self,name,rows,embed):
+        self.request(self.elastic,"PUT","/"+name,json={"settings":{"number_of_shards":1,"number_of_replicas":0},"mappings":{"properties":{"text":{"type":"text"},"passage_id":{"type":"keyword"}}}})
+        dimension=len(vector_list(embed(["dimension probe"])[0]))
+        self.request(self.qdrant,"PUT","/collections/"+name,json={"vectors":{"size":dimension,"distance":"Cosine"}})
+        self.request(self.qdrant,"PUT","/collections/"+name+"/index?wait=true",json={"field_name":"passage_id","field_schema":"keyword"})
+        for offset in range(0,len(rows),64):
+            batch=rows[offset:offset+64]
+            texts=[r["title"]+" "+r["heading"]+" "+r["body"] for r in batch]
+            vectors=[vector_list(v) for v in embed(texts)]
+            if len(vectors)!=len(batch) or any(len(v)!=dimension for v in vectors):
+                raise ValueError("Embedding output shape mismatch")
+            operations=[]
+            points=[]
+            for r,text,vector in zip(batch,texts,vectors):
+                p=r["id"]
+                operations.extend([json.dumps({"index":{"_id":p}}),json.dumps({"text":text,"passage_id":p})])
+                points.append({"id":str(uuid.UUID(hex=p[:32])),"vector":vector,"payload":{"passage_id":p}})
+            result=self.request(self.elastic,"POST","/"+name+"/_bulk",content="\n".join(operations)+"\n",headers={"Content-Type":"application/x-ndjson"})
+            if result.get("errors"):
+                raise IndexUnavailable("Elasticsearch bulk indexing failed")
+            result=self.request(self.qdrant,"PUT","/collections/"+name+"/points?wait=true",json={"points":points})
+            if result.get("status")!="ok" or result.get("result",{}).get("status")!="completed":
+                raise IndexUnavailable("Qdrant indexing failed")
+        self.request(self.elastic,"POST","/"+name+"/_refresh")
+        es=self.request(self.elastic,"GET","/"+name+"/_count")
+        qd=self.request(self.qdrant,"POST","/collections/"+name+"/points/count",json={"exact":True})
+        if es.get("count")!=len(rows) or qd.get("result",{}).get("count")!=len(rows):
+            raise IndexUnavailable("Derived index counts do not match authority")
+    def keyword(self,name,query,allowed,limit):
+        data=self.request(self.elastic,"POST","/"+name+"/_search",json={"size":limit,"_source":False,"query":{"bool":{"must":[{"match":{"text":query}}],"filter":[{"terms":{"passage_id":allowed}}]}}})
+        return [h["_id"] for h in data["hits"]["hits"]]
+    def semantic(self,name,vector,allowed,limit):
+        data=self.request(self.qdrant,"POST","/collections/"+name+"/points/query",json={"query":vector,"limit":limit,"with_payload":["passage_id"],"with_vector":False,"filter":{"must":[{"key":"passage_id","match":{"any":allowed}}]}})
+        return [p["payload"]["passage_id"] for p in data["result"]["points"]]
+
+def make_store(path=None):
+    dsn=os.getenv("SEARCH_POSTGRES_DSN")
+    if not dsn:
+        return Store(path or os.getenv("SEARCH_DB","search.db"))
+    return PostgresStore(dsn,SearchIndexes(os.getenv("ELASTIC_URL","http://localhost:9200"),os.getenv("QDRANT_URL","http://localhost:6333"),os.getenv("ELASTIC_API_KEY"),os.getenv("QDRANT_API_KEY")))

@@ -87,11 +87,14 @@ class Store:
                 db.execute('INSERT INTO docs VALUES (?,?,?)',(docid,version,title))
                 db.executemany('INSERT INTO acl VALUES (?,?)',[(docid,g) for g in groups])
                 db.executemany('INSERT INTO passages VALUES (?,?,?,?,?,?)',[(digest(f'{docid}:{version}:{i}'),docid,*part) for i,part in enumerate(parts)])
+            if changed or removed: self.invalidate_indexes(db)
         return {'changed':changed,'deleted':len(removed),'unchanged':len(prepared)-changed}
+    def invalidate_indexes(self, db):
+        pass
     def authorized(self, db, token):
         row = db.execute('SELECT groups_json FROM users WHERE token_hash=?',(digest(token),)).fetchone()
         if row is None: raise PermissionError('Invalid token')
-        groups = json.loads(row[0]); marks=','.join('?' for _ in groups)
+        groups = json.loads(row['groups_json']); marks=','.join('?' for _ in groups)
         return [dict(r) for r in db.execute(f"""SELECT p.*,d.title,d.version FROM passages p JOIN docs d ON d.id=p.doc_id
           WHERE EXISTS(SELECT 1 FROM acl a WHERE a.doc_id=d.id AND a.grp IN ({marks})) ORDER BY p.id""",groups)]
     def search(self, token, query, limit=10, mode='bm25', embed=None, rerank=None):

@@ -30,12 +30,26 @@ Manifest → atomic document sync → versioned SQLite passages and group ACLs �
     python -m pytest -q
     python benchmark.py
 
-The previous 11-test retrieval suite passed GitHub Actions. This revision adds eight parser and security regression tests; check Actions for current results. The four-document synthetic benchmark contains eight easy questions; it is not an independent benchmark. Real embedding/reranking models, browser and Docker have not been exercised in the development environment.
+The previous 11-test retrieval suite passed GitHub Actions. The 19-test retrieval and parser suite also passed GitHub Actions. This revision adds real-service distributed tests; check Actions for current results. The four-document synthetic benchmark contains eight easy questions; it is not an independent benchmark. Real embedding/reranking models, browser and Docker have not been exercised in the development environment.
 
 ## Remaining work
 
-PostgreSQL, Elasticsearch and Qdrant integration, scanned-PDF OCR quality evaluation, a React UI, grounded LLM generation and citation entailment evaluation, independent held-out dataset, load tests and security hardening. See docs/design.md. Do not deploy this prototype with sensitive company data.
+Distributed index lifecycle/cleanup and incremental outbox, scanned-PDF OCR quality evaluation, a React UI, grounded LLM generation and citation entailment evaluation, independent held-out dataset, load tests and security hardening. See docs/design.md. Do not deploy this prototype with sensitive company data.
 
 ## Ingestion and citations
 
 PDF citations identify page and extracted line, DOCX heading and paragraph/table row, XLSX visible sheet and row, HTML extracted line. Formulas are indexed as written; hidden worksheets are skipped. Document permissions do not imply cell-level permissions. Input limits: 15 MiB, 250 PDF pages, 20,000 spreadsheet rows and 2 million extracted characters. Empty or invalid files abort sync atomically. OCR requires local Tesseract English language data and `SEARCH_OCR_ENABLED=1` during sync; Docker includes Tesseract. Text-empty PDF pages require explicit OCR, including blank pages. Mixed image/text pages and complex layout reconstruction are not supported. OCR accuracy has not been benchmarked. Parser revisions invalidate prior citation IDs.
+
+## Distributed search (experimental)
+
+Keep SQLite for the baseline or start three loopback-only services:
+
+    docker compose -f compose.search.yaml up -d
+    pip install -r requirements-dense.txt
+    export SEARCH_POSTGRES_DSN=postgresql://search:local-search-only@localhost:5432/search
+    python cli.py sync corpus
+    python cli.py provision employee
+    python cli.py rebuild
+    uvicorn api:app --reload
+
+Set the same environment in each shell. In PowerShell use `$env:SEARCH_POSTGRES_DSN = 'postgresql://search:local-search-only@localhost:5432/search'`. PostgreSQL stores the authoritative current documents, passages and group ACLs. Elasticsearch executes BM25; Qdrant executes vector search. Both receive authorized passage ID filters and return only IDs. PostgreSQL rechecks results before delivery. A sync with changes invalidates the published index generation; rebuild explicitly before searching again. Index publication is serialized and only occurs after both services report matching counts. Failed builds may leave orphan generations; removal is manual and must not delete a generation used by in-flight requests. Full derived-index rebuilds are intentionally used in this prototype; no incremental outbox yet. No TLS or service authentication is enabled in the local Compose file; never expose it publicly. Corpus capped at 10,000 passages. Distributed CI exercises real services using deterministic fixture embeddings, not real-model quality. Real-model, load and operational security evaluation remain outstanding.

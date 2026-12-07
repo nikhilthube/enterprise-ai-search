@@ -6,6 +6,7 @@ from fastapi import FastAPI, Depends, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.responses import FileResponse
 from search import Store, evidence_answer
+from distributed import make_store, IndexUnavailable
 
 app=FastAPI(title='Enterprise AI Search',version='0.2.0')
 bearer=HTTPBearer(auto_error=False)
@@ -17,7 +18,11 @@ async def protect_responses(request, call_next):
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
 @lru_cache
-def store(): return Store(os.getenv('SEARCH_DB','search.db'))
+def store(): return make_store()
+@app.exception_handler(IndexUnavailable)
+async def index_unavailable(request, exc):
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=503,content={'detail':'Search index unavailable; rebuild or retry'},headers={'Cache-Control':'no-store'})
 @lru_cache
 def model():
     from sentence_transformers import SentenceTransformer

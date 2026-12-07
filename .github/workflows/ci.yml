@@ -11,3 +11,20 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
       - run: python benchmark.py
+  distributed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-dev.txt
+      - run: docker compose -f compose.search.yaml up -d
+      - name: Wait for services
+        run: |
+          timeout 180 bash -c 'until docker compose -f compose.search.yaml exec -T postgres pg_isready -U search -d search && curl -fsS http://localhost:9200/_cluster/health?wait_for_status=yellow && curl -fsS http://localhost:6333/readyz; do sleep 3; done'
+      - run: python -m pytest -q tests/test_distributed.py
+        env:
+          TEST_POSTGRES_DSN: postgresql://search:local-search-only@localhost:5432/search
+      - if: always()
+        run: docker compose -f compose.search.yaml down -v
