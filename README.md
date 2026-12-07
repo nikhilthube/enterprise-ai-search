@@ -89,7 +89,7 @@ Best recall improved by 9.78% relative to BM25; neither 85% Recall@10 nor 0.75 n
 
 The HTTP workload used SQLite keyword retrieval, not distributed search or LLM generation.
 
-**Verified CI at commit 3818747:** 54 backend tests passed (6 service tests skipped in that job), 6/6 real-service integration tests passed separately with deterministic embeddings, 4/4 Playwright tests passed, Docker smoke and HTTP validation passed. Real-model distributed smoke has been added separately; its result is pending.
+**Verified CI at commit 3818747:** 54 backend tests passed (6 service tests skipped in that job), 6/6 real-service integration tests passed separately with deterministic embeddings, 4/4 Playwright tests passed, Docker smoke and HTTP validation passed. Real-model distributed smoke passed in [CI](https://github.com/nikhilthube/enterprise-ai-search/actions/runs/47890124717).
 
 Sources: [baseline report](docs/baseline-results.md) · [validation report](docs/validation-results.md) · [full retrieval evaluation](https://github.com/nikhilthube/enterprise-ai-search/actions/runs/47876050771) · [all CI runs](https://github.com/nikhilthube/enterprise-ai-search/actions).
 
@@ -129,7 +129,7 @@ Replace the placeholder with an actual obsolete generation name. Cleanup is oper
 
 Set `SEARCH_LLM_ENDPOINT` to an approved OpenAI-compatible chat completions URL (for example, a compatible local provider at `http://127.0.0.1:11434/v1/chat/completions`), `SEARCH_LLM_MODEL` to its model name, and optionally `SEARCH_LLM_API_KEY` in your environment. Remote endpoints must use HTTPS. The default system makes no LLM requests. Enabling the provider sends the question and authorized source passages to that provider; use synthetic data or an approved private service.
 
-The model selects exact excerpts, not unrestricted summaries. Server checks validate citations, quoted text, and current permissions for all supplied context. Possible conflicts are model signals, not proven contradictions. Exact quotations do not establish relevance or truth. Tests use controlled selector fixtures; live model accuracy and prompt injection resistance are not established.
+The model selects exact excerpts, not unrestricted summaries. Server checks validate citations, quoted text, and current permissions for all supplied context. Possible conflicts are model signals, not proven contradictions. Exact quotations do not establish relevance or truth. Tests use controlled selector fixtures. A separate live-model synthetic answer evaluation has now been added; measured accuracy is pending.
 
 ## Ingestion and security
 
@@ -150,4 +150,8 @@ See [architecture and threat model](docs/design.md) and [release readiness](docs
 
 ## Model compatibility
 
-Runtime defaults now pin the exact embedding and reranker revisions measured in the full evaluation. A custom `EMBED_MODEL` or `RERANK_MODEL` requires the matching `EMBED_REVISION` or `RERANK_REVISION` (40-character lowercase Git commit). Rebuild existing distributed indexes once after upgrading because old model-name-only identities are no longer sufficient; rebuild again whenever the embedding revision changes. Restart the API after configuration changes. This pins model weights, not all dependencies or hardware. The real-model distributed smoke workflow is separate from the offline study and awaits verification.
+Runtime defaults now pin the exact embedding and reranker revisions measured in the full evaluation. A custom `EMBED_MODEL` or `RERANK_MODEL` requires the matching `EMBED_REVISION` or `RERANK_REVISION` (40-character lowercase Git commit). Rebuild existing distributed indexes once after upgrading because old model-name-only identities are no longer sufficient; rebuild again whenever the embedding revision changes. Restart the API after configuration changes. This pins model weights, not all dependencies or hardware. The real-model distributed smoke passed separately from the offline study.
+
+## Answer-quality evaluation
+
+The frozen [synthetic answer cases](evaluation/answer_cases.json) contain 16 labelled scenarios covering direct and multi-document answers, conflicting policies, unavailable information, permission restrictions and injected instructions. `python -m evaluation.answer_quality` runs the real retrieval and quote-validation pipeline with Qwen2.5-0.5B-Instruct on CPU (install CPU PyTorch and transformers first); `--provider configured` explicitly uses your approved HTTP provider instead. The local run resolves and records the downloaded model revision. Only fictional data is used. The report measures exact quote fidelity, label-based citation relevance, required fact coverage, case accuracy, abstention, conflict accuracy, observed leakage and latency. A valid quotation can still fail relevance. Null metrics indicate no denominator, not perfect scores. The evaluation is author-labelled, not independent; results do not establish production quality or paraphrase entailment. CI runs the local model and uploads JSON/HTML; no measured scores are claimed yet.
