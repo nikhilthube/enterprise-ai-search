@@ -9,6 +9,13 @@ from search import Store, evidence_answer
 
 app=FastAPI(title='Enterprise AI Search',version='0.2.0')
 bearer=HTTPBearer(auto_error=False)
+@app.middleware("http")
+async def protect_responses(request, call_next):
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 @lru_cache
 def store(): return Store(os.getenv('SEARCH_DB','search.db'))
 @lru_cache

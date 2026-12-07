@@ -6,6 +6,7 @@ import re
 import sqlite3
 from collections import Counter, defaultdict
 from pathlib import Path
+from ingestion import SUPPORTED, REVISION, extract_document
 
 TOKEN = re.compile(r"[\w-]+", re.UNICODE)
 STOP = set('a an the is are to of in on for and or what which how does do can i we me my our be by with'.split())
@@ -63,16 +64,16 @@ class Store:
         for entry in manifest:
             docid, title, groups = entry['id'], entry['title'], entry['groups']
             source = (root/entry['path']).resolve()
-            if not source.is_relative_to(root) or source.suffix.lower() not in ('.md','.txt'):
+            if not source.is_relative_to(root) or source.suffix.lower() not in SUPPORTED:
                 raise ValueError('Invalid source path or format')
             if not isinstance(docid,str) or not docid or docid in prepared or not isinstance(title,str) or not title:
                 raise ValueError('Invalid document id/title or duplicate id')
             if not isinstance(groups,list) or not groups or not all(isinstance(g,str) and g for g in groups):
                 raise ValueError('ACL must contain explicit groups')
-            raw = source.read_text(encoding='utf-8')
+            fingerprint, parts = extract_document(source)
             groups = sorted(set(groups))
-            version = digest(json.dumps([title,groups,raw],ensure_ascii=False))
-            prepared[docid] = (version,title,groups,list(chunks(raw)))
+            version = digest(json.dumps([REVISION,entry['path'],title,groups,fingerprint,parts],ensure_ascii=False))
+            prepared[docid] = (version,title,groups,parts)
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             old = {r['id']:r['version'] for r in db.execute('SELECT id,version FROM docs')}

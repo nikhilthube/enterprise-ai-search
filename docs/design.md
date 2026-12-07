@@ -5,3 +5,7 @@ SQLite is the current authoritative store, not PostgreSQL. Search only receives 
 Threats tested by the suite: guessed citation IDs, missing credentials, unauthorized retrieval, stale versions, manifest traversal, token revocation and revocation during reranking. Remaining: token expiration, centralized identity, rate limits, audit logs, tenant separation, adversarial documents in LLM context and distributed index consistency.
 
 The next architecture should use PostgreSQL as authority with an outbox, Elasticsearch and Qdrant as derived indexes, ACL filters at both indexes and final authoritative revalidation. No external services or LLM are implemented yet. Evaluate against held-out qrels before optimizing. The four-document corpus is not a production benchmark.
+
+## Ingestion boundary
+
+Parsers process local files without fetching external assets or executing macros/formulas/scripts. Office archive expansion, input sizes and extracted characters are bounded. These are defense-in-depth, not a parser sandbox. Use isolated workers and resource limits before ingesting untrusted files in production. OCR is opt-in and time-bounded per page. Source locations are extracted lines or rows, not visual coordinates. HTTP responses are marked no-store. Failed sync retains the previous snapshot, so administrators must revoke permissions independently when a malformed source blocks synchronization.
