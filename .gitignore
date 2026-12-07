@@ -3,3 +3,7 @@ __pycache__/
 *.db
 .venv/
 .env
+frontend/node_modules/
+frontend/playwright-report/
+frontend/test-results/
+web/dist/

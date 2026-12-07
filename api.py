@@ -5,12 +5,17 @@ from typing import Literal
 from fastapi import FastAPI, Depends, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from search import Store, evidence_answer
 from distributed import make_store, IndexUnavailable
 from answers import configured_selector, build_answer, abstain, ProviderUnavailable
 from pydantic import BaseModel, Field
 
-app=FastAPI(title='Enterprise AI Search',version='0.2.0')
+app=FastAPI(title='Enterprise AI Search',version='0.3.0')
+web_dir=Path(__file__).parent/'web'
+react_dir=web_dir/'dist'
+if (react_dir/'assets').is_dir():
+    app.mount('/assets',StaticFiles(directory=react_dir/'assets'),name='frontend-assets')
 bearer=HTTPBearer(auto_error=False)
 @app.middleware("http")
 async def protect_responses(request, call_next):
@@ -37,7 +42,7 @@ def auth(cred: HTTPAuthorizationCredentials|None=Depends(bearer)):
     if cred is None: raise HTTPException(401,'Bearer token required')
     return cred.credentials
 @app.get('/',include_in_schema=False)
-def home(): return FileResponse(Path(__file__).parent/'web'/'index.html')
+def home(): return FileResponse(react_dir/'index.html' if (react_dir/'index.html').is_file() else web_dir/'index.html')
 @app.get('/health')
 def health(): return {'status':'ok'}
 @app.get('/search')

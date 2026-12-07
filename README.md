@@ -20,7 +20,7 @@ Manifest → atomic document sync → versioned SQLite passages and group ACLs �
 - Markdown, plain text, PDF, DOCX, XLSX and HTML ingestion, incremental updates and deletion.
 - Exact BM25, optional BGE embeddings and cross-encoder via sentence-transformers.
 - Deny-by-default group permissions; hashed bearer tokens.
-- Same-origin HTML search interface with no persisted tokens; not React.
+- React + TypeScript search workspace, source preview, light/dark appearance and optional retrieval details; HTML fallback when not built. Tokens remain in memory.
 - Optional LLM-selected extractive answers with exact source quotations, permission rechecks and abstention.
 - Install requirements-dense.txt for semantic and reranking modes; model downloads required. The Docker image supports keyword mode only.
 - Local Docker Compose: docker compose up --build -d, then docker compose exec api python cli.py sync corpus and docker compose exec api python cli.py provision employee.
@@ -30,11 +30,11 @@ Manifest → atomic document sync → versioned SQLite passages and group ACLs �
     python -m pytest -q
     python benchmark.py
 
-The previous 11-test retrieval suite passed GitHub Actions. The 19-test retrieval and parser suite also passed GitHub Actions. The real-service distributed CI workflow also passed (using fixture embeddings). This revision adds answer pipeline regression tests; check Actions for current results. The four-document synthetic benchmark contains eight easy questions; it is not an independent benchmark. Real embedding/reranking models, browser and Docker have not been exercised in the development environment.
+The previous 11-test retrieval suite passed GitHub Actions. The 19-test retrieval and parser suite also passed GitHub Actions. The real-service distributed CI workflow also passed (using fixture embeddings). The answer pipeline CI also passed. This revision adds TypeScript build and browser integration tests; check Actions for current results. The four-document synthetic benchmark contains eight easy questions; it is not an independent benchmark. Real embedding/reranking models, browser and Docker have not been exercised in the development environment.
 
 ## Remaining work
 
-Distributed index lifecycle/cleanup and incremental outbox, scanned-PDF OCR quality evaluation, a React UI, free-form grounded synthesis, independent citation relevance/entailment evaluation, independent held-out dataset, load tests and security hardening. See docs/design.md. Do not deploy this prototype with sensitive company data.
+Distributed index lifecycle/cleanup and incremental outbox, scanned-PDF OCR quality evaluation, server-side retrieval diagnostics and evaluation dashboard, free-form grounded synthesis, independent citation relevance/entailment evaluation, independent held-out dataset, load tests and security hardening. See docs/design.md. Do not deploy this prototype with sensitive company data.
 
 ## Ingestion and citations
 
@@ -57,3 +57,15 @@ Set the same environment in each shell. In PowerShell use `$env:SEARCH_POSTGRES_
 ## AI-selected cited answers (optional)
 
 The default search works without an LLM. To enable `POST /answer` and the Ask AI button, set `SEARCH_LLM_ENDPOINT` to an administrator-approved OpenAI-compatible chat completions endpoint (full URL, e.g. `http://127.0.0.1:11434/v1/chat/completions` for a locally running compatible provider), `SEARCH_LLM_MODEL` to its installed model name, and optionally `SEARCH_LLM_API_KEY` in your environment. No secrets belong in Git. Remote endpoints must use HTTPS. This sends the user's question and authorized document passages to the configured provider; use only synthetic data or an approved private endpoint. The service does not send anything to an LLM by default. Answers consist only of model-selected verbatim quotes; the server validates exact substrings, source IDs, and all context permissions again after generation. The model may mark possible conflicts; the server requires quotations from two documents but does not verify that they logically contradict. Quote fidelity is not semantic relevance, completeness, or factual correctness. No live LLM or prompt injection benchmark has been run; tests use controlled selector fixtures. The existing `/evidence` endpoint remains available without an LLM.
+
+## React frontend
+
+The Docker build compiles and serves the React interface automatically. For local development with Node 22:
+
+    cd frontend
+    npm install
+    npm run build
+    cd ..
+    uvicorn api:app --reload
+
+Build before starting FastAPI so `/assets` is mounted. Alternatively run `npm run dev` from frontend while the backend runs on port 8000. Search, Ask AI, source preview, returned-document filtering and theme switching use the existing APIs. Retrieval details display requested mode, returned order and measured browser round-trip only; backend scores and evaluation metrics are not yet exposed. Tokens are not persisted. Browser tests use a disposable local SQLite database and real FastAPI endpoints; AI abstention is tested with no provider configured. Test commands: `python scripts/seed_ui.py`, then `cd frontend && npx playwright install chromium && npm test` after building. A lockfile is not included yet; npm resolves allowed dependency ranges on install. No screenshot or frontend CI result is claimed until verified.
