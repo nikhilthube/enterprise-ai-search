@@ -118,7 +118,7 @@ python cli.py rebuild
 uvicorn api:app --no-access-log
 ```
 
-In PowerShell, use `$env:SEARCH_POSTGRES_DSN = 'postgresql://search:local-search-only@localhost:5432/search'`. Run sync and rebuild after changes. The services bind to loopback, use development credentials and do not enable TLS/service authentication. Never expose them publicly. The corpus is capped at 10,000 passages. A new explicit cleanup command supports exact obsolete generation names; it defaults to dry run, rejects the active generation, and coordinates with in-flight searches and rebuild publication. Use only on dedicated derived index services with all clients sharing the same PostgreSQL authority and cleanup lock. Inspect obsolete names before running:
+In PowerShell, use `$env:SEARCH_POSTGRES_DSN = 'postgresql://search:local-search-only@localhost:5432/search'`. After the first full rebuild, run sync and then `python cli.py refresh` for changed documents. Refresh reconciles actual IDs in both services and embeds only IDs absent from either index; search stays unavailable while the retired generation is reconciled. If no compatible generation exists, run rebuild. A failed refresh can be retried; use rebuild for changed model configuration or missing/corrupt index services. New integration tests are pending. The services bind to loopback, use development credentials and do not enable TLS/service authentication. Never expose them publicly. The corpus is capped at 10,000 passages. A new explicit cleanup command supports exact obsolete generation names; it defaults to dry run, rejects the active generation, and coordinates with in-flight searches and rebuild publication. Use only on dedicated derived index services with all clients sharing the same PostgreSQL authority and cleanup lock. Inspect obsolete names before running:
 
     python cli.py prune knowledge-<exact-32-hex-generation>
     python cli.py prune knowledge-<exact-32-hex-generation> --apply
@@ -137,7 +137,7 @@ The trusted local manifest maps documents to explicit permission groups. PDF loc
 
 Use POST /search and POST /answer rather than the deprecated query-string endpoints. The React app keeps tokens in memory. Source text is rendered as text, not executable HTML. Responses are marked no-store, and the home page has CSP and frame-denial headers. These protections are not a security audit.
 
-See [architecture and threat model](docs/design.md) and [release readiness](docs/release-readiness.md). Remaining work includes SSO/token lifecycle, tenant isolation, audit logging, distributed load testing, incremental indexing/outbox and automated index retention, live answer evaluation, independent enterprise-specific test data, OCR quality and dependency lockfiles. Do not use sensitive company data in this prototype.
+See [architecture and threat model](docs/design.md) and [release readiness](docs/release-readiness.md). Remaining work includes SSO/token lifecycle, tenant isolation, audit logging, distributed load testing, background outbox/automatic indexing and automated index retention, live answer evaluation, independent enterprise-specific test data, OCR quality and dependency lockfiles. Do not use sensitive company data in this prototype.
 
 ## Project layout
 

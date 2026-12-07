@@ -97,3 +97,45 @@ def test_search_holds_cleanup_lease(db,monkeypatch):
     assert store.search(EMP,"travel")
     with store.connect() as probe:
         assert probe.execute("SELECT pg_try_advisory_xact_lock(?) AS acquired",(CLEANUP_LOCK,)).fetchone()["acquired"] is True
+
+def test_incremental_refresh_and_acl(db):
+    store,root=db
+    generation=store.rebuild(fixture_embed)
+    old=store.search(EMP,"expense claims")[0]
+    unchanged=store.search(EMP,"password")[0]
+    manifest=json.loads((root/"manifest.json").read_text())
+    manifest[0]["groups"]=["finance"]
+    (root/"manifest.json").write_text(json.dumps(manifest))
+    store.sync(root)
+    assert store.citation(EMP,old["id"]) is None
+    with pytest.raises(IndexUnavailable): store.search(EMP,"travel")
+    with pytest.raises(ValueError): store.prune([generation],apply=True)
+    calls=[]
+    def count_embed(texts):
+        calls.extend(texts)
+        return fixture_embed(texts)
+    report=store.refresh(count_embed)
+    assert report["generation"]==generation and report["upserted"]>0 and report["removed"]>0
+    assert len(calls)==report["upserted"]
+    assert all("password" not in t.lower() for t in calls)
+    assert store.search(EMP,"expense claims")==[]
+    assert store.search(FIN,"expense claims")[0]["doc_id"]=="travel"
+    assert store.citation(EMP,unchanged["id"])==unchanged
+    assert store.refresh(count_embed)["status"]=="unchanged"
+
+def test_incremental_partial_failure_and_retry(db,monkeypatch):
+    store,root=db
+    name=store.rebuild(fixture_embed)
+    (root/"travel.md").write_text("# Travel\nNew allowance 12345.\n")
+    store.sync(root)
+    original=store.indexes.request
+    def fail(client,method,path,**kwargs):
+        if client is store.indexes.qdrant and method=="PUT" and "/points?" in path:
+            raise IndexUnavailable("injected service failure")
+        return original(client,method,path,**kwargs)
+    monkeypatch.setattr(store.indexes,"request",fail)
+    with pytest.raises(IndexUnavailable): store.refresh(fixture_embed)
+    with pytest.raises(IndexUnavailable): store.search(EMP,"allowance")
+    monkeypatch.setattr(store.indexes,"request",original)
+    assert store.refresh(fixture_embed)["generation"]==name
+    assert "12345" in store.search(EMP,"allowance")[0]["body"]

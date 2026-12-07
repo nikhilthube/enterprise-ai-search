@@ -34,3 +34,12 @@ def test_unacknowledged_delete_is_not_success():
     obj=indexes(lambda r:httpx.Response(200,json={"acknowledged":False}),lambda r:httpx.Response(200,json={"status":"ok","result":True}))
     with pytest.raises(IndexUnavailable):
         obj.delete_generation(NAME)
+
+def test_qdrant_false_delete_checks_absence():
+    obj=indexes(lambda r:httpx.Response(404),lambda r:httpx.Response(404) if r.method=="GET" else httpx.Response(200,json={"status":"ok","result":False}))
+    assert obj.delete_generation(NAME)=={"elasticsearch":"missing","qdrant":"missing"}
+
+def test_qdrant_false_delete_existing_collection_is_failure():
+    obj=indexes(lambda r:httpx.Response(404),lambda r:httpx.Response(200,json={"status":"ok","result":False}))
+    with pytest.raises(IndexUnavailable):
+        obj.delete_generation(NAME)

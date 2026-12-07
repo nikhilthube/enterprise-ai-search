@@ -46,6 +46,8 @@ class PostgresStore(Store):
                 "CREATE INDEX IF NOT EXISTS acl_group ON acl(grp,doc_id)",
                 "CREATE TABLE IF NOT EXISTS users(token_hash TEXT PRIMARY KEY, groups_json TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS index_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT, model_id TEXT)",
+                "ALTER TABLE index_state ADD COLUMN IF NOT EXISTS retired_generation TEXT",
+                "ALTER TABLE index_state ADD COLUMN IF NOT EXISTS retired_model_id TEXT",
                 "INSERT INTO index_state(singleton) VALUES(1) ON CONFLICT DO NOTHING"):
                 db.execute(sql)
     @contextmanager
@@ -61,7 +63,7 @@ class PostgresStore(Store):
             db.execute("INSERT INTO users VALUES (?,?) ON CONFLICT(token_hash) DO UPDATE SET groups_json=excluded.groups_json",
                        (digest(token),json.dumps(sorted(set(groups)))))
     def invalidate_indexes(self,db):
-        db.execute("UPDATE index_state SET generation=NULL, model_id=NULL WHERE singleton=1")
+        db.execute("UPDATE index_state SET retired_generation=COALESCE(generation,retired_generation), retired_model_id=COALESCE(model_id,retired_model_id), generation=NULL, model_id=NULL WHERE singleton=1")
     def rebuild(self,embed):
         if self.indexes is None:
             raise IndexUnavailable("Index services not configured")
@@ -74,8 +76,33 @@ class PostgresStore(Store):
                 raise IndexUnavailable("Prototype corpus limit exceeded")
             generation="knowledge-"+uuid.uuid4().hex
             self.indexes.build(generation,rows,embed)
-            db.execute("UPDATE index_state SET generation=?, model_id=? WHERE singleton=1",(generation,self.model_id))
+            db.execute("UPDATE index_state SET generation=?, model_id=?, retired_generation=NULL, retired_model_id=NULL WHERE singleton=1",(generation,self.model_id))
         return generation
+    def refresh(self,embed):
+        """Reconcile only changed passage IDs in an unpublished generation.
+
+        An interrupted refresh is retryable: read actual service IDs each time.
+        The authority remains unavailable for search until reconciliation commits.
+        """
+        if self.indexes is None:
+            raise IndexUnavailable("Index services not configured")
+        with self.connect() as db:
+            db.execute("SELECT pg_advisory_xact_lock(?)",(CLEANUP_LOCK,))
+            db.execute("BEGIN IMMEDIATE")
+            state=db.execute("SELECT * FROM index_state WHERE singleton=1").fetchone()
+            if state["generation"] and state["model_id"]==self.model_id:
+                return {"generation":state["generation"],"status":"unchanged","upserted":0,"removed":0}
+            name=state["retired_generation"]
+            if not name or state["retired_model_id"]!=self.model_id:
+                raise IndexUnavailable("No compatible retired generation; run rebuild")
+            if not GENERATION_NAME.fullmatch(name):
+                raise IndexUnavailable("Invalid retired generation name")
+            rows=[dict(r) for r in db.execute("SELECT p.*, d.title FROM passages p JOIN docs d ON d.id=p.doc_id ORDER BY p.id LIMIT ?",(MAX_PASSAGES+1,))]
+            if len(rows)>MAX_PASSAGES:
+                raise IndexUnavailable("Prototype corpus limit exceeded")
+            stats=self.indexes.reconcile(name,rows,embed)
+            db.execute("UPDATE index_state SET generation=?, model_id=?, retired_generation=NULL, retired_model_id=NULL WHERE singleton=1",(name,self.model_id))
+            return {"generation":name,"status":"refreshed",**stats}
     def prune(self,names,apply=False):
         """Explicitly remove obsolete generation names, never the current one.
 
@@ -92,9 +119,10 @@ class PostgresStore(Store):
             # used by an in-flight search, or a generation being built.
             db.execute("SELECT pg_advisory_xact_lock(?)",(CLEANUP_LOCK,))
             db.execute("BEGIN IMMEDIATE")
-            active=db.execute("SELECT generation FROM index_state WHERE singleton=1").fetchone()["generation"]
-            if active in names:
-                raise ValueError("Cannot prune the active generation")
+            state=db.execute("SELECT generation,retired_generation FROM index_state WHERE singleton=1").fetchone()
+            active=state["generation"]
+            if active in names or state["retired_generation"] in names:
+                raise ValueError("Cannot prune the active or pending refresh generation")
             results=[]
             for name in names:
                 if not apply:
@@ -185,14 +213,89 @@ class SearchIndexes:
                 data=response.json()
                 if label=="elasticsearch" and data.get("acknowledged") is not True:
                     raise ValueError("Elasticsearch deletion not acknowledged")
-                if label=="qdrant" and (data.get("status")!="ok" or data.get("result") is not True):
-                    raise ValueError("Qdrant deletion not acknowledged")
+                if label=="qdrant":
+                    if data.get("status")!="ok":
+                        raise ValueError("Qdrant deletion not acknowledged")
+                    if data.get("result") is False:
+                        check=client.get(path)
+                        if check.status_code==404:
+                            result[label]="missing"
+                            continue
+                        raise ValueError("Qdrant collection still exists or cannot be verified")
+                    if data.get("result") is not True:
+                        raise ValueError("Qdrant deletion not acknowledged")
                 result[label]="deleted"
             except (httpx.HTTPError,ValueError) as exc:
                 # One deletion can succeed before the other fails. Retry is
                 # idempotent, and active generations are never eligible.
                 raise IndexUnavailable("Generation cleanup incomplete; retry exact names") from exc
         return result
+    def indexed_ids(self,name):
+        es=self.request(self.elastic,"POST","/"+name+"/_search",json={
+            "size":MAX_PASSAGES,"track_total_hits":True,"_source":False,
+            "query":{"match_all":{}}})
+        hits=es["hits"]
+        eids={h["_id"] for h in hits["hits"]}
+        if hits["total"]["value"]!=len(eids) or hits["total"]["relation"]!="eq":
+            raise IndexUnavailable("Elasticsearch generation exceeds reconciliation limit")
+        qids=set(); offset=None
+        for _ in range(MAX_PASSAGES//256+2):
+            body={"limit":256,"with_payload":["passage_id"],"with_vector":False}
+            if offset is not None: body["offset"]=offset
+            page=self.request(self.qdrant,"POST","/collections/"+name+"/points/scroll",json=body)["result"]
+            for point in page["points"]:
+                pid=point["payload"]["passage_id"]
+                if not re.fullmatch(r"[0-9a-f]{64}",pid) or str(uuid.UUID(hex=pid[:32]))!=str(point["id"]) or pid in qids:
+                    raise IndexUnavailable("Invalid derived vector identity")
+                qids.add(pid)
+            offset=page["next_page_offset"]
+            if offset is None: break
+        else:
+            raise IndexUnavailable("Qdrant generation exceeds reconciliation limit")
+        if len(qids)>MAX_PASSAGES:
+            raise IndexUnavailable("Qdrant generation exceeds reconciliation limit")
+        return eids,qids
+    def reconcile(self,name,rows,embed):
+        expected={r["id"]:r for r in rows}
+        eids,qids=self.indexed_ids(name)
+        removed=(eids|qids)-set(expected)
+        for offset in range(0,len(removed),64):
+            batch=sorted(removed)[offset:offset+64]
+            if any(not re.fullmatch(r"[0-9a-f]{64}",p) for p in batch):
+                raise IndexUnavailable("Unexpected derived passage identity; rebuild required")
+            operations=[json.dumps({"delete":{"_id":p}}) for p in batch if p in eids]
+            if operations:
+                result=self.request(self.elastic,"POST","/"+name+"/_bulk",content="\n".join(operations)+"\n",headers={"Content-Type":"application/x-ndjson"})
+                if any(item["delete"]["status"] not in (200,404) for item in result["items"]):
+                    raise IndexUnavailable("Elasticsearch removal failed")
+            points=[str(uuid.UUID(hex=p[:32])) for p in batch if p in qids]
+            if points:
+                result=self.request(self.qdrant,"POST","/collections/"+name+"/points/delete?wait=true",json={"points":points})
+                if result.get("status")!="ok" or result.get("result",{}).get("status")!="completed":
+                    raise IndexUnavailable("Qdrant removal failed")
+        missing=sorted(set(expected)-(eids&qids))
+        for offset in range(0,len(missing),64):
+            batch=[expected[p] for p in missing[offset:offset+64]]
+            texts=[r["title"]+" "+r["heading"]+" "+r["body"] for r in batch]
+            vectors=[vector_list(v) for v in embed(texts)]
+            if len(vectors)!=len(batch):
+                raise ValueError("Embedding output shape mismatch")
+            operations=[]; points=[]
+            for row,text,vector in zip(batch,texts,vectors):
+                p=row["id"]
+                operations.extend([json.dumps({"index":{"_id":p}}),json.dumps({"text":text,"passage_id":p})])
+                points.append({"id":str(uuid.UUID(hex=p[:32])),"vector":vector,"payload":{"passage_id":p}})
+            result=self.request(self.elastic,"POST","/"+name+"/_bulk",content="\n".join(operations)+"\n",headers={"Content-Type":"application/x-ndjson"})
+            if result.get("errors"):
+                raise IndexUnavailable("Elasticsearch refresh failed")
+            result=self.request(self.qdrant,"PUT","/collections/"+name+"/points?wait=true",json={"points":points})
+            if result.get("status")!="ok" or result.get("result",{}).get("status")!="completed":
+                raise IndexUnavailable("Qdrant refresh failed")
+        self.request(self.elastic,"POST","/"+name+"/_refresh")
+        eids,qids=self.indexed_ids(name)
+        if eids!=set(expected) or qids!=set(expected):
+            raise IndexUnavailable("Reconciled IDs do not match authority")
+        return {"upserted":len(missing),"removed":len(removed)}
     def build(self,name,rows,embed):
         self.request(self.elastic,"PUT","/"+name,json={"settings":{"number_of_shards":1,"number_of_replicas":0},"mappings":{"properties":{"text":{"type":"text"},"passage_id":{"type":"keyword"}}}})
         dimension=len(vector_list(embed(["dimension probe"])[0]))
