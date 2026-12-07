@@ -10,7 +10,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY api.py cli.py search.py ingestion.py distributed.py answers.py model_config.py index_worker.py ./
+COPY api.py cli.py search.py ingestion.py distributed.py answers.py model_config.py index_worker.py identity.py ./
 COPY corpus ./corpus
 COPY web ./web
 COPY --from=frontend /build/web/dist ./web/dist

@@ -1,13 +1,15 @@
 import os
 from functools import lru_cache
+from contextlib import contextmanager
+from threading import BoundedSemaphore
 from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI, Depends, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from search import Store, evidence_answer
-from distributed import make_store, IndexUnavailable
+from distributed import make_store, IndexUnavailable, PostgresStore
 from answers import configured_selector, build_answer, abstain, ProviderUnavailable
 from pydantic import BaseModel, Field
 from model_config import embedding_spec, reranker_spec
@@ -18,8 +20,36 @@ react_dir=web_dir/'dist'
 if (react_dir/'assets').is_dir():
     app.mount('/assets',StaticFiles(directory=react_dir/'assets'),name='frontend-assets')
 bearer=HTTPBearer(auto_error=False)
+model_slots=BoundedSemaphore(2)
+@contextmanager
+def model_capacity(required):
+    if not required:
+        yield
+        return
+    if not model_slots.acquire(blocking=False):
+        raise HTTPException(503,'Model capacity busy; retry later',headers={'Retry-After':'2'})
+    try: yield
+    finally: model_slots.release()
 @app.middleware("http")
 async def protect_responses(request, call_next):
+    if request.method=='POST' and request.url.path in ('/search','/answer'):
+        # Bound incoming bodies before JSON parsing, including streamed requests.
+        chunks=[]; total=0
+        async for chunk in request.stream():
+            total+=len(chunk)
+            if total>16384:
+                return JSONResponse(status_code=413,content={'detail':'Request body too large'},headers={'Cache-Control':'no-store'})
+            chunks.append(chunk)
+        body=b''.join(chunks)
+        sent=False
+        async def receive():
+            nonlocal sent
+            if not sent:
+                sent=True
+                return {'type':'http.request','body':body,'more_body':False}
+            return await request.receive()
+        from starlette.requests import Request
+        request=Request(request.scope,receive)
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -58,13 +88,35 @@ def auth(cred: HTTPAuthorizationCredentials|None=Depends(bearer)):
 def home(): return FileResponse(react_dir/'index.html' if (react_dir/'index.html').is_file() else web_dir/'index.html')
 @app.get('/health')
 def health(): return {'status':'ok'}
+@app.get('/ready')
+def ready():
+    try:
+        db=store()
+        with db.connect() as conn:
+            if isinstance(db,PostgresStore):
+                state=conn.execute('SELECT generation,model_id FROM index_state WHERE singleton=1').fetchone()
+                if not state["generation"] or state["model_id"]!=db.model_id:
+                    raise IndexUnavailable("Index generation not ready")
+                if db.indexes is None:
+                    raise IndexUnavailable("Derived indexes unavailable")
+                # Bounded health probe; no corpus data or configuration is exposed.
+                name=state["generation"]
+                for client,path in ((db.indexes.elastic,"/"+name),(db.indexes.qdrant,"/collections/"+name)):
+                    response=client.get(path,timeout=2)
+                    response.raise_for_status()
+            else:
+                conn.execute('SELECT 1').fetchone()
+        return {'status':'ready'}
+    except Exception:
+        return JSONResponse(status_code=503,content={'status':'not_ready'},headers={'Cache-Control':'no-store'})
 @app.get('/search',deprecated=True)
 def search(q: str=Query(min_length=1,max_length=500),limit:int=Query(10,ge=1,le=50),mode:Literal['bm25','dense','hybrid']='bm25',rerank:bool=False,token:str=Depends(auth)):
     try:
         with store().connect() as db: store().authorized(db,token)
         embed=(lambda texts:model().encode(texts,normalize_embeddings=True)) if mode!='bm25' else None
         rank=(lambda pairs:cross_encoder().predict(pairs)) if rerank else None
-        return {'results':store().search(token,q,limit,mode,embed,rank)}
+        with model_capacity(mode!='bm25' or rerank):
+            return {'results':store().search(token,q,limit,mode,embed,rank)}
     except PermissionError: raise HTTPException(401,'Invalid token')
     except (ImportError,OSError): raise HTTPException(503,'Model unavailable')
 class SearchRequest(BaseModel):
@@ -100,8 +152,9 @@ def answer(request: AnswerRequest,token: str=Depends(auth)):
             return abstain('llm_not_configured')
         embed=(lambda texts:model().encode(texts,normalize_embeddings=True)) if request.mode!='bm25' else None
         rank=(lambda pairs:cross_encoder().predict(pairs)) if request.rerank else None
-        results=db.search(token,request.question,8,request.mode,embed,rank)
-        return build_answer(db,token,request.question,results,selector)
+        with model_capacity(True):
+            results=db.search(token,request.question,8,request.mode,embed,rank)
+            return build_answer(db,token,request.question,results,selector)
     except PermissionError:
         raise HTTPException(401,'Invalid token')
     except (ImportError,OSError):

@@ -9,6 +9,7 @@ import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
 from ingestion import SUPPORTED, REVISION, extract_document
+from identity import auth_mode, external_groups
 
 TOKEN = re.compile(r"[\w-]+", re.UNICODE)
 STOP = set('a an the is are to of in on for and or what which how does do can i we me my our be by with'.split())
@@ -111,9 +112,13 @@ class Store:
     def invalidate_indexes(self, db):
         pass
     def authorized(self, db, token):
-        row = db.execute('SELECT u.groups_json FROM users u LEFT JOIN token_expiry e ON e.token_hash=u.token_hash WHERE u.token_hash=? AND (e.expires_at IS NULL OR e.expires_at>?)',(digest(token),time.time())).fetchone()
-        if row is None: raise PermissionError('Invalid token')
-        groups = json.loads(row['groups_json']); marks=','.join('?' for _ in groups)
+        if auth_mode()=="oidc":
+            groups=external_groups(token)
+        else:
+            row = db.execute('SELECT u.groups_json FROM users u LEFT JOIN token_expiry e ON e.token_hash=u.token_hash WHERE u.token_hash=? AND (e.expires_at IS NULL OR e.expires_at>?)',(digest(token),time.time())).fetchone()
+            if row is None: raise PermissionError('Invalid token')
+            groups = json.loads(row['groups_json'])
+        marks=','.join('?' for _ in groups)
         return [dict(r) for r in db.execute(f"""SELECT p.*,d.title,d.version FROM passages p JOIN docs d ON d.id=p.doc_id
           WHERE EXISTS(SELECT 1 FROM acl a WHERE a.doc_id=d.id AND a.grp IN ({marks})) ORDER BY p.id""",groups)]
     def search(self, token, query, limit=10, mode='bm25', embed=None, rerank=None):

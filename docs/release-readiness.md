@@ -27,3 +27,5 @@ This checklist separates implemented behavior, verified evidence, and open risks
 Use a modular monolith, keep SQLite for a cheap baseline, choose explicit index generations instead of incremental outbox for this initial version, and restrict AI answers to verified extracts rather than claiming paraphrase entailment. Choose a public independent test split and keep it out of tuning. These decisions favor testability and an honest portfolio demonstration over production feature breadth.
 
 Do not deploy with real confidential data until security and operational gaps are resolved.
+
+Optional signed access-token verification, bounded request bodies, per-process model concurrency and readiness checks are implemented, with new CI pending. Actual organization identity provider configuration, browser sign-in, automated JWKS rotation, tenant isolation, immediate external revocation and production gateway controls remain deployment-specific.
