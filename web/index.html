@@ -14,7 +14,7 @@ el('form').addEventListener('submit',async e=>{
  const headers={Authorization:'Bearer '+el('token').value};
  try{
  const params=new URLSearchParams({q:el('query').value,mode:el('mode').value,rerank:String(el('rerank').checked)});
- const res=await fetch('/search?'+params,{headers,cache:'no-store'});if(!res.ok)throw Error('Search failed ('+res.status+')');const data=await res.json();
+ const res=await fetch('/search',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({q:params.get('q'),mode:params.get('mode'),rerank:params.get('rerank')==='true'}),cache:'no-store'});if(!res.ok)throw Error('Search failed ('+res.status+')');const data=await res.json();
  if(current!==generation)return;
  el('status').textContent=data.results.length+' matching passages';
  for(const r of data.results){const card=document.createElement('article');const title=document.createElement('h2');title.textContent=r.title;const loc=document.createElement('small');loc.textContent=r.heading+' · extracted position '+r.start_line+'–'+r.end_line+' · version '+r.version.slice(0,8);const body=document.createElement('p');body.textContent=r.body;const button=document.createElement('button');button.textContent='Recheck citation';button.type='button';button.onclick=async()=>{try{const response=await fetch('/passages/'+encodeURIComponent(r.id),{headers:{Authorization:'Bearer '+el('token').value},cache:'no-store'});if(!response.ok){card.remove();el('status').textContent='Source no longer accessible.';return}const source=await response.json();body.textContent=source.body;button.textContent='Citation verified against current source'}catch{button.textContent='Verification unavailable'}};card.append(title,loc,body,button);el('results').append(card);}

@@ -30,13 +30,13 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
       - name: Install CPU models
-        if: github.event_name == 'workflow_dispatch' && inputs.full
+        if: (github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-eval]'))
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements-dense.txt
       - name: Run measured evaluation
         env:
-          FULL: ${{ inputs.full }}
+          FULL: ${{ inputs.full || (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-eval]')) }}
           LIMIT: ${{ inputs.limit }}
         run: |
           args=()

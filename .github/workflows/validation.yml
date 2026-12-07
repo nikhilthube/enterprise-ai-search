@@ -1,0 +1,19 @@
+name: HTTP load and security validation
+on: [push, pull_request]
+jobs:
+  validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests/test_security.py tests/test_answers.py
+      - run: python scripts/load_test.py --documents 200 --requests 160 --workers 8
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: local-http-load
+          path: evaluation-results/load.json

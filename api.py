@@ -23,6 +23,16 @@ async def protect_responses(request, call_next):
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if request.url.path == "/":
+        script_policy = "'self'" if (react_dir/'index.html').is_file() else "'self' 'unsafe-inline'"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; script-src " + script_policy +
+            "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "font-src 'self'; connect-src 'self'; base-uri 'none'; "
+            "frame-ancestors 'none'; form-action 'self'; object-src 'none'"
+        )
     return response
 @lru_cache
 def store(): return make_store()
@@ -45,7 +55,7 @@ def auth(cred: HTTPAuthorizationCredentials|None=Depends(bearer)):
 def home(): return FileResponse(react_dir/'index.html' if (react_dir/'index.html').is_file() else web_dir/'index.html')
 @app.get('/health')
 def health(): return {'status':'ok'}
-@app.get('/search')
+@app.get('/search',deprecated=True)
 def search(q: str=Query(min_length=1,max_length=500),limit:int=Query(10,ge=1,le=50),mode:Literal['bm25','dense','hybrid']='bm25',rerank:bool=False,token:str=Depends(auth)):
     try:
         with store().connect() as db: store().authorized(db,token)
@@ -54,7 +64,17 @@ def search(q: str=Query(min_length=1,max_length=500),limit:int=Query(10,ge=1,le=
         return {'results':store().search(token,q,limit,mode,embed,rank)}
     except PermissionError: raise HTTPException(401,'Invalid token')
     except (ImportError,OSError): raise HTTPException(503,'Model unavailable')
-@app.get('/evidence')
+class SearchRequest(BaseModel):
+    q: str = Field(min_length=1,max_length=500)
+    limit: int = Field(default=10,ge=1,le=50)
+    mode: Literal['bm25','dense','hybrid'] = 'bm25'
+    rerank: bool = False
+
+@app.post('/search')
+def search_post(request: SearchRequest,token: str=Depends(auth)):
+    return search(request.q,request.limit,request.mode,request.rerank,token)
+
+@app.get('/evidence',deprecated=True)
 def evidence(q: str=Query(min_length=1,max_length=500),token:str=Depends(auth)):
     try: return evidence_answer(q,store().search(token,q,5))
     except PermissionError: raise HTTPException(401,'Invalid token')

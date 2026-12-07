@@ -79,3 +79,9 @@ Run the official [BEIR SciFact](https://github.com/beir-cellar/beir/wiki/Dataset
     python -m evaluation.scifact --full
 
 Use `--limit 30` for a deterministic subset (seed 42); compare identical query sets only. The report records downloaded model revisions, hardware, per-query results, Recall@5/10, Precision@5, MRR, nDCG, latency percentiles and missed queries. Open `evaluation-results/index.html` for the standalone dashboard or inspect `report.json`. Missing methods are explicitly not measured. The evaluation workflow automatically runs BM25 on pushes that change evaluation code; manually run it with full enabled to measure the four-way ablation. The run uploads both report files. No target attainment is assumed. Avoid tuning on test data.
+
+## Verified baseline and validation
+
+See [measured SciFact baseline](docs/baseline-results.md): 5,183 documents, 300 judged queries, BM25 Recall@10 0.7728, nDCG@10 0.6498, and 62 zero-recall queries. Neither original accuracy target was met. These are offline results, not API timings. A commit marked `[full-eval]` that changes the evaluation workflow triggers the full CPU model evaluation; manual dispatch also remains available. Check the Actions run before citing full-model results.
+
+The React UI and HTML fallback use POST /search to keep queries out of URLs. Legacy GET /search and GET /evidence remain deprecated for compatibility; avoid them with sensitive questions. Docker disables Uvicorn access logs; configure upstream logging and TLS separately. The home page has CSP and frame-denial headers (the legacy fallback permits inline scripts). Run `python scripts/load_test.py` for a bounded, local-only concurrent HTTP benchmark against synthetic data. CI uploads measured latency, throughput, failures and permission leakage counts. This is not a production security audit; rate limits, SSO, tenant isolation, audit logs, distributed load tests and operational index cleanup remain outstanding.

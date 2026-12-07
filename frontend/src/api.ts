@@ -10,6 +10,6 @@ async function request<T>(path:string,token:string,signal:AbortSignal,body?:unkn
   if(!response.ok)throw new ApiError(response.status);
   return await response.json() as T;
 }
-export const search=(token:string,q:string,mode:Mode,rerank:boolean,signal:AbortSignal)=>request<{results:Passage[]}>('/search?'+new URLSearchParams({q,mode,rerank:String(rerank),limit:'20'}),token,signal);
+export const search=(token:string,q:string,mode:Mode,rerank:boolean,signal:AbortSignal)=>request<{results:Passage[]}>('/search',token,signal,{q,mode,rerank,limit:20});
 export const ask=(token:string,question:string,mode:Mode,rerank:boolean,signal:AbortSignal)=>request<Answer>('/answer',token,signal,{question,mode,rerank});
 export const source=(token:string,id:string,signal:AbortSignal)=>request<Passage>('/passages/'+encodeURIComponent(id),token,signal);
