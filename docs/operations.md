@@ -31,3 +31,7 @@ Local tokens are hashed at rest and new CLI tokens expire by default. Rotate old
 - Establish quality and latency SLOs on independent enterprise data. Do not claim the original acceptance thresholds were met.
 
 The optional compact evidence-selection protocol is an experimental alternative to the original quote-selection interface. Use only after evaluating relevance and abstention with an approved model. The original weak model results remain documented; no answer quality improvement has been verified yet.
+
+## Verification recovery
+
+Use `python -m pytest -q tests/test_release_smoke.py` for the targeted no-service checks. The full validation procedure and original acceptance gates are listed in [release-readiness.md](release-readiness.md). Recent Actions startup failures had no job logs and a retry was refused. Inspect the run banner and repository Actions settings as the owner before manually dispatching the consolidated Retrieval checks workflow. Standalone worker and HTTP validations can also be dispatched manually. A startup failure is not a passing test.

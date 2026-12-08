@@ -1,31 +1,55 @@
-# Portfolio release readiness
+# Portfolio release readiness — 8 December 2026
 
-This checklist separates implemented behavior, verified evidence, and open risks. The project is a prototype for a controlled local environment.
+**Release classification: tested research/portfolio prototype; final integration and answer-quality gates remain open.** Do not use confidential company data or describe this as a production-ready enterprise deployment.
 
-| Area | Evidence | Remaining |
-|---|---|---|
-| Local retrieval and synchronization | Unit and regression tests, benchmark | Larger corpus and background incremental ingestion |
-| Distributed search | Real-service CI with fixture vectors, incremental refresh and cleanup passed | Real-model smoke passed; coalescing durable worker implemented (CI pending);, automated generation retention, concurrent load |
-| Document access | ACL, citation, token revocation, stale-index checks | SSO, tenant isolation, tamper-evident audit and race analysis; token expiry and local admin events implemented (CI pending) |
-| Parsing | Format-specific test files | OCR accuracy, sandboxing, complex structure and malformed-file tests |
-| AI answers | Exact-quote, invalid citation, abstention and revocation fixtures | Live local 0.5B baseline measured 25% case accuracy; larger model exploratory comparison pending; independent entailment and provider-specific evaluation |
-| Browser | TypeScript compilation, Playwright against actual FastAPI, real screenshot capture | Accessibility audit, dependency lockfile, broader browser coverage |
-| Offline retrieval | Full four-way SciFact ablation, 300 queries | Independent enterprise-specific passage benchmark and development-set optimization |
-| HTTP performance | 200 synthetic documents, 160 requests, 8 workers | Distributed and LLM load, production SLOs |
-| Deployment | Local Docker Compose build/startup/search smoke passed | TLS, secret management, backups and monitoring |
+## Verified evidence
 
-## Acceptance criteria
+| Area | Verified result and scope |
+|---|---|
+| Core search, ingestion, permissions, incremental indexing | Prior CI passed, including 54 backend tests, 6 real-service tests with fixture embeddings, 4 browser tests at commit 3818747. |
+| Model-backed distributed search | Real pinned BGE models and real PostgreSQL/Elasticsearch/Qdrant smoke passed at 48a5ce3. |
+| Deployment and UI | Prior Docker keyword-mode startup/search smoke passed; browser screenshots captured on synthetic corpus. |
+| Retrieval | Full SciFact ablation measured on 5,183 documents and 300 judged queries. |
+| HTTP load | SQLite BM25 on 200 synthetic documents, 160 requests, 8 workers: P95 162.22 ms, 52.77 requests/s, zero observed unauthorized passages. |
+| Live answer baseline | 16 author-labelled cases; 25% case accuracy, 29.63% citation relevance, 60% abstention accuracy, zero observed unauthorized citations and marker exposures. |
+| Latest targeted local smoke | 19 tests passed using the exact GitHub blobs of identity.py, answers.py and model_config.py at 3bd7075; RSA verification, compact evidence ID validation, permission-change fixtures, immutable model configuration. No distributed services or live model involved in this run. |
 
-- Best measured Recall@10 84.84% and nDCG@10 0.7247: below original targets of 85% and 0.75. Dense has a stronger quality/latency trade-off; CPU reranking P95 exceeds 10 seconds.
-- P95 below one second: achieved for the documented local HTTP workload only.
-- Zero unauthorized passages: observed in the documented workload and tested cases; not a security guarantee.
-- Citation correctness, faithfulness and abstention accuracy thresholds: not yet measured on an independent answer dataset.
-- Reproducible local deployment: Docker keyword-mode smoke test passed; full-model deployment validation remains outstanding.
+## Gates
 
-## Design choices
+| Original acceptance criterion | Result |
+|---|---|
+| Recall@10 ≥ 85% | NOT MET: best 84.84% on SciFact. |
+| nDCG@10 ≥ 0.75 | NOT MET: best 0.7247 on SciFact. |
+| Citation correctness ≥ 95% | NOT MET on label-based relevance proxy (29.63%); exact quote fidelity 100% is a different measure. |
+| Faithfulness ≥ 90% | NOT ESTABLISHED by independent entailment evaluation. |
+| Abstention accuracy ≥ 90% | NOT MET: 60% in authored baseline. |
+| Zero unauthorized exposure | Zero observed in documented tests; not a general security guarantee. |
+| P95 search < 1 second | MET only on documented local HTTP workload; distributed load unverified; offline CPU reranked P95 10.45 s. |
+| P95 answer < 8 seconds | NOT MET: 27.86 seconds on CPU baseline. |
+| Synchronization within 60 seconds | NOT MEASURED on a defined workload; polling/worker implemented. |
 
-Use a modular monolith, keep SQLite for a cheap baseline, choose explicit index generations instead of incremental outbox for this initial version, and restrict AI answers to verified extracts rather than claiming paraphrase entailment. Choose a public independent test split and keep it out of tuning. These decisions favor testability and an honest portfolio demonstration over production feature breadth.
+## Current implementation awaiting full integration verification
 
-Do not deploy with real confidential data until security and operational gaps are resolved.
+- Durable PostgreSQL indexing worker with retry, persisted status and source polling.
+- Expiring local tokens and coarse administrative audit events.
+- Optional signed JWT access-token verifier (static public key, group mapping; not browser SSO).
+- Request-body bounds, capacity limits and readiness endpoint.
+- Distributed real-model HTTP load runner.
+- Compact evidence selection and larger-model exploratory comparison.
 
-Optional signed access-token verification, bounded request bodies, per-process model concurrency and readiness checks are implemented, with new CI pending. Actual organization identity provider configuration, browser sign-in, automated JWKS rotation, tenant isolation, immediate external revocation and production gateway controls remain deployment-specific.
+Recent workflow startup failures returned no job records, including [retrieval checks](https://github.com/nikhilthube/enterprise-ai-search/actions/runs/47900207350). GitHub refused a retry (HTTP 403, "This workflow run cannot be retried"). The reason is not visible to the connector. The latest full CI suite has not run successfully. A targeted local smoke suite is available without Docker; it does not substitute for the full suite.
+
+## Reproduce and close verification
+
+From a fresh checkout with Python 3.12 and dependencies:
+
+    pip install -r requirements-dev.txt
+    python -m pytest -q tests/test_release_smoke.py
+    python -m pytest -q
+    python scripts/load_test.py
+
+Use the [Actions page](https://github.com/nikhilthube/enterprise-ai-search/actions) to inspect the startup failure in the owner UI. After runner access is restored, dispatch Retrieval checks (all regression, worker, browser, Docker and local load tests). Run Real model distributed smoke (includes distributed load), Exploratory compact evidence selection and Exploratory larger answer model separately. Record actual results, not projected numbers. Use an independent untouched labelled enterprise set before selecting a production answer model.
+
+## Production prerequisites (not provisioned)
+
+Actual identity provider and SSO flow, tenant isolation, TLS/network controls, managed secrets, automated key rotation and revocation, backup/restore, monitored supervision, retention, audit export, parser sandboxing, dependency lockfiles/scanning, accessibility review, external connector authorization and independent security and workload assessment. See [operations](operations.md), [architecture](design.md), [retrieval results](full-evaluation.md) and [answer baseline](answer-baseline.md).

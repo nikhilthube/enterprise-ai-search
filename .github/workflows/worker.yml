@@ -1,5 +1,5 @@
 name: Background index worker integration
-on: [push, pull_request]
+on: [workflow_dispatch]
 jobs:
   worker:
     runs-on: ubuntu-latest
