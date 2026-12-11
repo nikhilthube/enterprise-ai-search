@@ -1,12 +1,13 @@
-# Portfolio release readiness — 8 December 2026
+# Portfolio release readiness — 11 December 2026
 
-**Release classification: tested research/portfolio prototype; final integration and answer-quality gates remain open.** Do not use confidential company data or describe this as a production-ready enterprise deployment.
+**Release classification: tested research/portfolio prototype; some acceptance gates and production requirements remain open.** Do not use confidential company data or describe this as a production-ready enterprise deployment.
 
 ## Verified evidence
 
 | Area | Verified result and scope |
 |---|---|
 | Core search, ingestion, permissions, incremental indexing | Prior CI passed, including 54 backend tests, 6 real-service tests with fixture embeddings, 4 browser tests at commit 3818747. |
+| Latest core CI | [Run 48110370770](https://github.com/nikhilthube/enterprise-ai-search/actions/runs/48110370770) passed the test, frontend, distributed, and Docker smoke jobs at `bf7b467`. |
 | Model-backed distributed search | Real pinned BGE models and real PostgreSQL/Elasticsearch/Qdrant smoke passed at 48a5ce3. |
 | Deployment and UI | Prior Docker keyword-mode startup/search smoke passed; browser screenshots captured on synthetic corpus. |
 | Retrieval | Full SciFact ablation measured on 5,183 documents and 300 judged queries. |
@@ -28,7 +29,7 @@
 | P95 answer < 8 seconds | NOT MET: 27.86 seconds on CPU baseline. |
 | Synchronization within 60 seconds | NOT MEASURED on a defined workload; polling/worker implemented. |
 
-## Current implementation awaiting full integration verification
+## Additional implementation and checks still needed
 
 - Durable PostgreSQL indexing worker with retry, persisted status and source polling.
 - Expiring local tokens and coarse administrative audit events.
@@ -37,7 +38,7 @@
 - Distributed real-model HTTP load runner.
 - Compact evidence selection and larger-model exploratory comparison.
 
-Recent workflow startup failures returned no job records, including [retrieval checks](https://github.com/nikhilthube/enterprise-ai-search/actions/runs/47900207350). GitHub refused a retry (HTTP 403, "This workflow run cannot be retried"). The reason is not visible to the connector. The latest full CI suite has not run successfully. A targeted local smoke suite is available without Docker; it does not substitute for the full suite.
+Some earlier workflow runs failed before starting jobs. The later core run above passed, so the failed startup is no longer a blocker for core verification. It does not establish live answer quality, measured sync time, or readiness for production deployment.
 
 ## Reproduce and close verification
 
@@ -48,7 +49,18 @@ From a fresh checkout with Python 3.12 and dependencies:
     python -m pytest -q
     python scripts/load_test.py
 
-Use the [Actions page](https://github.com/nikhilthube/enterprise-ai-search/actions) to inspect the startup failure in the owner UI. After runner access is restored, dispatch Retrieval checks (all regression, worker, browser, Docker and local load tests). Run Real model distributed smoke (includes distributed load), Exploratory compact evidence selection and Exploratory larger answer model separately. Record actual results, not projected numbers. Use an independent untouched labelled enterprise set before selecting a production answer model.
+Use the [Actions page](https://github.com/nikhilthube/enterprise-ai-search/actions) for core CI and separate real-model runs. Before choosing a production answer model, compare results on a separate, independently labelled set that was not used for tuning.
+
+## Check what evidence reaches the model
+
+Run these from the repository root. They use the bundled fictional examples and need no model or API key.
+
+    python -m evaluation.answer_quality --retrieval-only --depth 2 --output evaluation-results/evidence-2
+    python -m evaluation.answer_quality --retrieval-only --depth 8 --output evaluation-results/evidence-8
+
+Both depths found all 13 labelled facts across 11 cases, and all 13 reached the quote selector's context. The other five cases are labelled unanswerable and are excluded from evidence coverage. The report separates retrieved passages, text left after context limits, and evidence offered to the selected protocol. With `--protocol choice`, offered evidence is measured after the app splits the text into numbered quotes.
+
+This measures available evidence, not whether a model answers correctly. The [earlier live answer baseline](answer-baseline.md) got none of the 10 answerable cases correct. These are the same authored examples, not an independent evaluation. The app's retrieval depth and live defaults are unchanged.
 
 ## Production prerequisites (not provisioned)
 

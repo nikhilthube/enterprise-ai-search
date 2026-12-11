@@ -1,4 +1,4 @@
-from pathlib import Path
+import pytest
 from evaluation.answer_quality import load_cases,prepare,evaluate_case,run,render
 from answers import build_answer
 
@@ -43,3 +43,41 @@ def test_injection_marker_is_detected(tmp_path):
     assert row["verified_quotes"]==1
     assert row["forbidden_markers_exposed"]==["INJECTED-PURPLE-611"]
     assert not row["correct"]
+
+
+@pytest.mark.parametrize("depth", [2, 8])
+@pytest.mark.parametrize("protocol", ["quote", "choice"])
+def test_frozen_evidence_coverage_without_a_model(depth, protocol):
+    data,_ = load_cases()
+    def no_model(*args):
+        pytest.fail("retrieval-only mode tried to call a model")
+    report = run(data, no_model, depth=depth, protocol=protocol, retrieval_only=True)
+    metrics = report["aggregate"]
+    assert metrics["labelled_facts"] == 13
+    assert metrics["labelled_cases"] == 11
+    assert metrics["retrieved_fact_coverage"] == metrics["context_fact_coverage"] == 1
+    assert metrics["offered_fact_coverage"] == 1
+    assert "case_accuracy" not in metrics
+    assert all("correct" not in row for row in report["cases"])
+    report.update(scope="fixture", provider={"type":"none"})
+    assert "Offered" in render(report) and "Facts matched" not in render(report)
+
+
+def test_context_truncation_is_not_a_retrieval_failure(monkeypatch):
+    monkeypatch.setattr("answers.MAX_CONTEXT",1)
+    data,_ = load_cases()
+    report = run(data, lambda q,s: {"status":"insufficient_evidence","excerpts":[]})
+    agg = report["aggregate"]
+    assert agg["retrieved_fact_coverage"] == 1
+    assert agg["context_fact_coverage"] == 0
+    assert agg["failure_stages"]["context_assembly"] == 11
+
+
+def test_choice_cap_is_not_a_context_failure(monkeypatch):
+    monkeypatch.setattr("answers.MAX_CHOICES",0)
+    data,_ = load_cases()
+    report = run(data, lambda q,s: {"status":"insufficient_evidence","excerpts":[]}, protocol="choice")
+    agg = report["aggregate"]
+    assert agg["context_fact_coverage"] == 1
+    assert agg["offered_fact_coverage"] == 0
+    assert agg["failure_stages"]["choice_construction"] == 11

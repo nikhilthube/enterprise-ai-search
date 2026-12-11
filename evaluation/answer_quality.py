@@ -16,7 +16,8 @@ import secrets
 import statistics
 import tempfile
 import time
-from answers import SYSTEM, CHOICE_SYSTEM, adapt_choice_selector, build_answer, configured_selector, ProviderUnavailable
+from answers import (SYSTEM, CHOICE_SYSTEM, MAX_PASSAGES, adapt_choice_selector, build_answer,
+                     configured_selector, evidence_choices)
 from search import Store
 
 DATA=Path(__file__).with_name("answer_cases.json")
@@ -84,7 +85,58 @@ def summarize(rows):
         "p50_ms":statistics.median(durations),"p95_ms":durations[math.ceil(.95*len(durations))-1],
         "failure_reasons":dict(Counter(r["reason"] or "incorrect_or_incomplete" for r in rows if not r["correct"]))}
 
-def run(data,selector,limit=None):
+def count_available(facts, passages):
+    normalized = [(doc_id, text.casefold()) for doc_id, text in passages]
+    return sum(any(doc_id == fact["doc"] and fact["phrase"].casefold() in text
+                   for doc_id, text in normalized) for fact in facts)
+
+
+def coverage(case, hits, sources, protocol):
+    docs = {row["id"]: row["doc_id"] for row in hits}
+    facts = case["facts"]
+    context = [(docs[s["source_id"]], s["text"]) for s in sources]
+    offered = context
+    if protocol == "choice":
+        _, choices = evidence_choices(sources)
+        offered = [(docs[choice["source_id"]], choice["quote"]) for choice in choices.values()]
+    return {"required_facts": len(facts),
+            "retrieved_facts": count_available(facts, ((h["doc_id"], h["body"]) for h in hits)),
+            "context_facts": count_available(facts, context),
+            "offered_facts": count_available(facts, offered)}
+
+
+def coverage_summary(rows):
+    labelled = [r for r in rows if r["required_facts"]]
+    total = sum(r["required_facts"] for r in labelled)
+    metrics = {"labelled_cases": len(labelled), "labelled_facts": total}
+    for stage in ("retrieved", "context", "offered"):
+        key = stage + "_facts"
+        metrics[stage + "_fact_coverage"] = ratio(sum(r[key] for r in labelled), total)
+        metrics[stage + "_complete_case_coverage"] = ratio(
+            sum(r[key] == r["required_facts"] for r in labelled), len(labelled))
+    return metrics
+
+
+def failure_stage(row):
+    if row["correct"]:
+        return None
+    for stage in ("retrieved", "context", "offered"):
+        if row[stage + "_facts"] < row["required_facts"]:
+            return {"retrieved": "retrieval", "context": "context_assembly",
+                    "offered": "choice_construction"}[stage]
+    if row["reason"] in {"invalid_model_output", "invalid_citation", "invalid_conflict_evidence",
+                         "evidence_changed", "provider_unavailable"}:
+        return row["reason"]
+    return "selection_or_status"
+
+
+def run(data, selector, limit=None, *, depth=MAX_PASSAGES, protocol="quote", retrieval_only=False):
+    if not 1 <= depth <= MAX_PASSAGES:
+        raise ValueError(f"Depth must be 1–{MAX_PASSAGES}")
+    if protocol not in {"quote", "choice"}:
+        raise ValueError("Unknown evaluation protocol")
+    if selector is None and not retrieval_only:
+        raise ValueError("Select a model or use retrieval-only mode")
     cases=data["cases"][:limit] if limit is not None else data["cases"]
     if not cases: raise ValueError("No evaluation cases")
     rows=[]
@@ -92,15 +144,33 @@ def run(data,selector,limit=None):
         store,access=prepare(Path(tmp),data)
         for case in cases:
             token=access[case["group"]]
+            context = []
+            def capture(question, sources):
+                context.extend(sources)
+                if retrieval_only:
+                    return {"status":"insufficient_evidence","excerpts":[]}
+                return selector(question, sources)
+
             start=time.perf_counter()
-            hits=store.search(token,case["question"],8)
-            result=build_answer(store,token,case["question"],hits,selector)
+            hits=store.search(token,case["question"],depth)
+            result=build_answer(store,token,case["question"],hits,capture)
             elapsed=(time.perf_counter()-start)*1000
-            row=evaluate_case(case,result,store,token)
-            row["latency_ms"]=elapsed
+            facts = coverage(case, hits, context, protocol)
+            if retrieval_only:
+                row = {"id":case["id"], "group":case["group"], "expected":case["expected"], **facts}
+            else:
+                row=evaluate_case(case,result,store,token)
+                row.update(facts, latency_ms=elapsed)
+                row["failure_stage"] = failure_stage(row)
+                print(case["id"],result["status"],"correct" if row["correct"] else "failed",flush=True)
             rows.append(row)
-            print(case["id"],result["status"],"correct" if row["correct"] else "failed",flush=True)
-    return {"aggregate":summarize(rows),"cases":rows}
+    aggregate = {} if retrieval_only else summarize(rows)
+    aggregate.update(coverage_summary(rows))
+    if not retrieval_only:
+        aggregate["failure_stages"] = dict(Counter(
+            r["failure_stage"] for r in rows if r["failure_stage"] is not None))
+    return {"mode":"retrieval_only" if retrieval_only else "answer_quality",
+            "depth":depth, "protocol":protocol, "aggregate":aggregate, "cases":rows}
 
 def local_selector(name,revision,protocol='quote'):
     import torch
@@ -125,9 +195,15 @@ def local_selector(name,revision,protocol='quote'):
 
 def render(report):
     e=lambda v:html.escape(str(v))
-    rows="".join("<tr>"+"".join("<td>"+e(r[k])+"</td>" for k in ("id","expected","actual","correct","reason","matched_facts","required_facts","answer"))+"</tr>" for r in report["cases"])
+    fields = [("Case","id"),("Expected","expected"),("Required","required_facts"),
+              ("Retrieved","retrieved_facts"),("In context","context_facts"),("Offered","offered_facts")]
+    if report.get("mode") != "retrieval_only":
+        fields += [("Actual","actual"),("Correct","correct"),("Reason","reason"),
+                   ("Failure stage","failure_stage"),("Facts matched","matched_facts"),("Answer","answer")]
+    headings = "".join("<th>"+e(title)+"</th>" for title,_ in fields)
+    rows="".join("<tr>"+"".join("<td>"+e(r.get(k,""))+"</td>" for _,k in fields)+"</tr>" for r in report["cases"])
     aggregate="".join("<tr><th>"+e(k)+"</th><td>"+e(v)+"</td></tr>" for k,v in report["aggregate"].items())
-    return '<!doctype html><html lang="en"><meta charset="utf-8"><title>Answer evaluation</title><style>body{font:16px system-ui;max-width:1200px;margin:32px auto;padding:16px;color:#173329}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #dce8df;padding:10px;text-align:left;font-size:13px;overflow-wrap:anywhere}pre{white-space:pre-wrap}</style><h1>Answer evaluation</h1><p>'+e(report["scope"])+'</p><pre>'+e(json.dumps(report["provider"],indent=2))+'</pre><h2>Measured metrics</h2><table>'+aggregate+'</table><h2>Case-level results</h2><table><thead><tr><th>Case</th><th>Expected</th><th>Actual</th><th>Correct</th><th>Reason</th><th>Facts matched</th><th>Required</th><th>Answer</th></tr></thead><tbody>'+rows+'</tbody></table></html>'
+    return '<!doctype html><html lang="en"><meta charset="utf-8"><title>Answer evaluation</title><style>body{font:16px system-ui;max-width:1200px;margin:32px auto;padding:16px;color:#173329}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #dce8df;padding:10px;text-align:left;font-size:13px;overflow-wrap:anywhere}pre{white-space:pre-wrap}</style><h1>Answer evaluation</h1><p>'+e(report["scope"])+'</p><pre>'+e(json.dumps(report["provider"],indent=2))+'</pre><h2>Measured metrics</h2><table>'+aggregate+'</table><h2>Case-level results</h2><table><thead><tr>'+headings+'</tr></thead><tbody>'+rows+'</tbody></table></html>'
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -136,21 +212,29 @@ def main():
     p.add_argument("--revision",default="main")
     p.add_argument("--protocol",choices=["quote","choice"],default="quote")
     p.add_argument("--limit",type=int)
-    p.add_argument("--output",type=Path,default=Path("evaluation-results/answers"))
+    p.add_argument("--depth",type=int,default=MAX_PASSAGES,choices=range(1,MAX_PASSAGES+1))
+    p.add_argument("--retrieval-only",action="store_true",help="Report evidence availability without loading or calling a model")
+    p.add_argument("--output",type=Path)
     a=p.parse_args()
+    if a.output is None:
+        a.output = Path("evaluation-results/retrieval" if a.retrieval_only else "evaluation-results/answers")
     if a.limit is not None and a.limit<1: p.error("Positive limit required")
     data,digest=load_cases()
-    if a.provider=="local":
+    if a.retrieval_only:
+        selector,info=None,{"type":"none","protocol":a.protocol}
+    elif a.provider=="local":
         selector,info=local_selector(a.model,a.revision,a.protocol)
     else:
         import os
         os.environ["SEARCH_LLM_PROTOCOL"]=a.protocol
         selector=configured_selector()
         if selector is None: p.error("Configure a provider explicitly; only fictional data is sent")
-        import os
         info={"type":"configured_http","model":os.getenv("SEARCH_LLM_MODEL"),"revision":"provider-reported name only","protocol":a.protocol}
-    report=run(data,selector,a.limit)
-    report.update(schema=1,scope="Author-labelled synthetic policy scenarios; local BM25 and actual extractive answer validation. Not independently judged or production performance.",
+    report=run(data,selector,a.limit,depth=a.depth,protocol=a.protocol,retrieval_only=a.retrieval_only)
+    scope = ("Author-labelled synthetic policy scenarios; evidence availability only. No model called or scored."
+             if a.retrieval_only else
+             "Author-labelled synthetic policy scenarios; local BM25 and actual extractive answer validation. Not independently judged or production performance.")
+    report.update(schema=2,scope=scope,
         dataset_sha256=digest,provider=info,hardware={"platform":platform.platform(),"python":platform.python_version()})
     a.output.mkdir(parents=True,exist_ok=True)
     (a.output/"report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
@@ -158,6 +242,6 @@ def main():
     print(json.dumps({k:v for k,v in report.items() if k!="cases"},indent=2))
     # Fail on observed authorization or explicit injection marker exposure.
     # A quality miss is reported, not silently changed into a passing score.
-    if report["aggregate"]["unauthorized_citations"] or report["aggregate"]["marker_exposure_cases"]:
+    if report["aggregate"].get("unauthorized_citations") or report["aggregate"].get("marker_exposure_cases"):
         raise SystemExit(1)
 if __name__=="__main__":main()
